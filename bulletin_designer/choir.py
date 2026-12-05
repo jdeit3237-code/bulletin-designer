@@ -78,7 +78,10 @@ RA_DAYS_RE = re.compile(
 )
 BB_NAV_RE = re.compile(r"^\s*Home\s*\|.*$", re.M)
 BB_START_RE = re.compile(r"^\s*(\d{1,3})\s+(\S.*)$")
-BB_CONT_RE = re.compile(r"^\s*(\d{1,3})\s*[—–-]\s*(.+?),\s*cont\.", re.I)
+BB_CONT_RE = re.compile(
+    r"^\s*(\d{1,3})\s*[—–-]\s*(.+?),\s*cont\.?\s*(?:\((\d+)\)|(\d+))?",
+    re.I,
+)
 BB_INDEX_LINE_RE = re.compile(r"^\s*(\d{1,3})\s+([A-Za-z\"“‘'(].*?)\s*$")
 BB_INDEX_HEAD_RE = re.compile(r"(Scriptural|Topical|Liturgical|Alphabetical)\s+Index", re.I)
 BB_SMALL_WORDS = {"of", "the", "a", "an", "and", "to", "in", "on", "for", "o", "is", "my", "me", "us"}
@@ -298,18 +301,8 @@ def generate_book_entries(path, code="", name=""):
     return []
 
 
-def _numbered_songbook_entries(path):
-    """Read song numbers, titles and page ranges from an OCP accompaniment book."""
-    try:
-        import fitz
-
-        doc = fitz.open(path)
-        texts = [page.get_text() or "" for page in doc]
-        doc.close()
-    except (ImportError, RuntimeError, ValueError):
-        reader = PdfReader(path)
-        texts = [page.extract_text() or "" for page in reader.pages]
-
+def _numbered_entries_from_texts(texts):
+    """Build complete song ranges from extracted OCP accompaniment-book pages."""
     def page_lines(page_idx):
         text = BB_NAV_RE.sub("", texts[page_idx])
         return [line for line in text.splitlines() if line.strip()]
@@ -328,24 +321,50 @@ def _numbered_songbook_entries(path):
             stop = page_idx
             break
 
-    found = {}
+    markers = []
     for page_idx in range(first, stop):
-        number = title = None
-        for line in page_lines(page_idx)[:4]:
+        lines = page_lines(page_idx)
+        number = title = continuation = None
+        for line in lines:
             match = BB_CONT_RE.match(line)
             if match:
                 number, title = int(match.group(1)), match.group(2)
+                continuation = int(match.group(3) or match.group(4) or 0) or None
                 break
         if number is None:
-            for line in page_lines(page_idx)[:4]:
+            for line in lines[:12]:
                 match = BB_START_RE.match(line)
                 if match and len(match.group(2)) > 3 and not re.match(r"^[\d.,/ ]+$", match.group(2)):
                     number, title = int(match.group(1)), match.group(2)
                     break
         if number is None:
             continue
-        record = found.setdefault(number, [page_idx + 1, page_idx + 1, smart_title(title)])
-        record[1] = max(record[1], page_idx + 1)
+        markers.append({
+            "number": number,
+            "title": title,
+            "page": page_idx + 1,
+            "continuation": continuation,
+        })
+
+    found = {}
+    previous_different_page = None
+    previous_number = None
+    previous_page = None
+    for marker in markers:
+        number = marker["number"]
+        page = marker["page"]
+        if previous_number is not None and number != previous_number:
+            previous_different_page = previous_page
+        start = page
+        if marker["continuation"]:
+            start = page - marker["continuation"] + 1
+            if previous_different_page is not None:
+                start = max(start, previous_different_page + 1)
+            start = max(start, first + 1)
+        record = found.setdefault(number, [start, page, smart_title(marker["title"])])
+        record[0] = min(record[0], start)
+        record[1] = max(record[1], page)
+        previous_number, previous_page = number, page
 
     index_titles = {}
     for page_idx in range(stop, len(texts)):
@@ -374,6 +393,20 @@ def _numbered_songbook_entries(path):
     for entry in entries:
         entry["end"] = max(entry["start"], min(entry["end"], entry["start"] + 8))
     return entries
+
+
+def _numbered_songbook_entries(path):
+    """Read song numbers, titles and page ranges from an OCP accompaniment book."""
+    try:
+        import fitz
+
+        doc = fitz.open(path)
+        texts = [page.get_text() or "" for page in doc]
+        doc.close()
+    except (ImportError, RuntimeError, ValueError):
+        reader = PdfReader(path)
+        texts = [page.extract_text() or "" for page in reader.pages]
+    return _numbered_entries_from_texts(texts)
 
 
 def _ra_years(cover):
@@ -552,6 +585,8 @@ def _entry_hits(lib, song, outline_date, part_idx=0):
     )
     for book in lib.get("books", []):
         code = book.get("code", "")
+        if requested_code_available and _norm(code) != requested_code:
+            continue
         for e in book.get("entries", []):
             if song["book"] and song["number"]:
                 # The outline's hymn number does not always match the book's own numbering

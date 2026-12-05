@@ -91,7 +91,7 @@ RA = [
 
 NAV = re.compile(r"^\s*Home\s*\|.*$", re.M)
 START = re.compile(r"^\s*(\d{1,3})\s+(\S.*)$")
-CONT = re.compile(r"^\s*(\d{1,3})\s*[—–-]\s*(.+?),\s*cont\.")
+CONT = re.compile(r"^\s*(\d{1,3})\s*[—–-]\s*(.+?),\s*cont\.?\s*(?:\((\d+)\)|(\d+))?", re.I)
 INDEX_LINE = re.compile(r"^\s*(\d{1,3})\s+([A-Za-z\"“‘'(].*?)\s*$")
 INDEX_HEAD = re.compile(r"(Scriptural|Topical|Liturgical|Alphabetical)\s+Index", re.I)
 SMALL = {"of", "the", "a", "an", "and", "to", "in", "on", "for", "o", "is", "my", "me", "us"}
@@ -132,25 +132,42 @@ def build_song_entries(path):
     reader = PdfReader(path)
     first = 12
     stop = first_index_page(reader, first)
-    found = {}  # number -> [first page, last page, title]
+    markers = []
     for i in range(first, stop):
-        lines = page_lines(reader, i)[:4]
-        num = title = None
+        lines = page_lines(reader, i)
+        num = title = continuation = None
         for ln in lines:
             m = CONT.match(ln)
             if m:
                 num, title = int(m.group(1)), m.group(2)
+                continuation = int(m.group(3) or m.group(4) or 0) or None
                 break
         if num is None:
-            for ln in lines:
+            for ln in lines[:12]:
                 m = START.match(ln)
                 if m and len(m.group(2)) > 3 and not re.match(r"^[\d.,/ ]+$", m.group(2)):
                     num, title = int(m.group(1)), m.group(2)
                     break
         if num is None:
             continue
-        rec = found.setdefault(num, [i + 1, i + 1, smart_title(title)])
-        rec[1] = max(rec[1], i + 1)
+        markers.append({"number": num, "title": title, "page": i + 1, "continuation": continuation})
+    found = {}  # number -> [first page, last page, title]
+    previous_different_page = None
+    previous_number = None
+    previous_page = None
+    for marker in markers:
+        num, page = marker["number"], marker["page"]
+        if previous_number is not None and num != previous_number:
+            previous_different_page = previous_page
+        start = page
+        if marker["continuation"]:
+            start = max(first + 1, page - marker["continuation"] + 1)
+            if previous_different_page is not None:
+                start = max(start, previous_different_page + 1)
+        rec = found.setdefault(num, [start, page, smart_title(marker["title"])])
+        rec[0] = min(rec[0], start)
+        rec[1] = max(rec[1], page)
+        previous_number, previous_page = num, page
     titles = index_titles(reader, stop)
     entries = clean_entries([
         {"number": str(n), "title": titles.get(n, found[n][2]), "start": found[n][0],

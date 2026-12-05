@@ -47,6 +47,14 @@ Reload the web app and open `https://YOURUSERNAME.pythonanywhere.com/`. Sign in 
 - Back up `~/bulletin_data` regularly (download `bulletin.db` and `uploads/` from the Files tab).
 - Free-tier files and outbound internet are limited; the optional AI assistant needs outbound access to your provider.
 
+When an update changes choir songbook indexing, rebuild the saved page ranges before reloading:
+```bash
+cd ~/bulletin-designer
+workon bulletin
+python scripts/reindex_music_library.py --library-dir ~/bulletin_data/private_music
+```
+The command preserves the uploaded PDFs and writes `library.json.bak` before replacing the index.
+
 ## Moving to another host later
 1. Admin > Users > **Download backup (.zip)** (database, users, photos, documents in one file).
 2. Deploy the app on the new host (any Python 3.9+ host; set `SECRET_KEY`, `BULLETIN_DB`, `BULLETIN_UPLOADS`, install `weasyprint`).
