@@ -58,8 +58,9 @@ ROLE_HELP = {
     "choir": "Choir Director: sees only Choir music (find and download songs); no bulletins, slides or other menus.",
     "viewer": "Read-only access to drafts and published bulletins.",
 }
-WEBMASTER_PAGES = {"dashboard", "download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"}
-CHOIR_PAGES = {"choir_find", "choir_find_download", "choir_download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"}
+PUBLIC_PAGES = {"anniversary", "anniversary_rsvp"}
+WEBMASTER_PAGES = {"dashboard", "download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
+CHOIR_PAGES = {"choir_find", "choir_find_download", "choir_download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
 IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp"}
 PHOTO_SHAPES = {"3:2": (1.5, "Wide (3 by 2)"), "1:1": (1.0, "Square"), "2:3": (2 / 3, "Tall (2 by 3)"), "3:1": (3.0, "Banner (3 by 1)"), "16:9": (16 / 9, "Widescreen (16 by 9)")}
 LIBRARY_EXT = IMAGE_EXT | {"tif", "tiff"}
@@ -634,6 +635,13 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS hidden_sections(bulletin_id INTEGER, section_id INTEGER, snap TEXT, PRIMARY KEY(bulletin_id, section_id));
         CREATE TABLE IF NOT EXISTS photo_libs(photo_id INTEGER, lib_id INTEGER, PRIMARY KEY(photo_id, lib_id));
         CREATE TABLE IF NOT EXISTS event_titles(id INTEGER PRIMARY KEY, title TEXT UNIQUE);
+        CREATE TABLE IF NOT EXISTS anniversary_events(id INTEGER PRIMARY KEY, slug TEXT UNIQUE,
+            title TEXT DEFAULT '', event_date TEXT NOT NULL, summary TEXT DEFAULT '',
+            rsvp_open INTEGER DEFAULT 1, published INTEGER DEFAULT 1, position INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS anniversary_rsvps(id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL,
+            name TEXT NOT NULL, contact TEXT NOT NULL, party_count INTEGER NOT NULL,
+            notes TEXT DEFAULT '', created TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS anniversary_rsvps_event ON anniversary_rsvps(event_id, created);
         CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, bulletin_id INTEGER, label TEXT, snapshot TEXT, created TEXT, by TEXT);
         CREATE TABLE IF NOT EXISTS user_sections(user_id INTEGER, section_id INTEGER,
             PRIMARY KEY(user_id, section_id));
@@ -743,6 +751,11 @@ def create_app(config=None):
         for slug, old, new in (("calendar", "This Week in Our Parish", "This Week in Our Parish (Calendar of Events)"),
                                ("mass-schedule", "This Week in Our Parish", "This Week in Our Parish: Lectors, Sacristans & Ministers")):
             conn.execute("UPDATE sections SET title=? WHERE slug=? AND title=?", (new, slug, old))
+        for position, (slug, event_date) in enumerate((
+                ("anniversary-2027-01-12", "2027-01-12"),
+                ("anniversary-2027-05-21", "2027-05-21"))):
+            conn.execute("""INSERT OR IGNORE INTO anniversary_events(slug,event_date,position)
+                VALUES(?,?,?)""", (slug, event_date, position))
         if not conn.execute("SELECT 1 FROM users").fetchone():
             pw = os.environ.get("BULLETIN_ADMIN_PASSWORD") or secrets.token_urlsafe(12)
             conn.execute("INSERT INTO users(username,display_name,pw_hash,role,must_reset) VALUES(?,?,?,?,1)",
@@ -867,6 +880,8 @@ def create_app(config=None):
         except ValueError:
             return ""
         return f"{d:%A, %B} {d.day}, {d.year}"
+
+    app.jinja_env.globals["long_date"] = long_date
 
     def iso_date(text):
         try:
@@ -2113,6 +2128,52 @@ def create_app(config=None):
                 flash("Password updated.", "ok")
                 return redirect(url_for("dashboard"))
         return render_template("password.html")
+
+    @app.route("/65th-anniversary")
+    def anniversary():
+        events = db().execute("""SELECT * FROM anniversary_events
+            WHERE published=1 ORDER BY event_date, position, id""").fetchall()
+        return render_template("anniversary.html", events=events)
+
+    @app.route("/65th-anniversary/events/<int:event_id>/rsvp", methods=["POST"])
+    def anniversary_rsvp(event_id):
+        conn = db()
+        event = conn.execute("""SELECT * FROM anniversary_events
+            WHERE id=? AND published=1""", (event_id,)).fetchone()
+        if not event:
+            abort(404)
+        if not event["rsvp_open"]:
+            flash("RSVPs are not open for this event.", "error")
+            return redirect(url_for("anniversary") + f"#event-{event_id}")
+
+        name = request.form.get("name", "").strip()
+        contact = request.form.get("contact", "").strip()
+        notes = request.form.get("notes", "").strip()
+        raw_count = request.form.get("party_count", "").strip()
+        errors = []
+        if len(name) < 2 or len(name) > 120:
+            errors.append("Enter your name (2 to 120 characters).")
+        if len(contact) < 5 or len(contact) > 200:
+            errors.append("Enter an email address or phone number where we can reach you.")
+        try:
+            party_count = int(raw_count)
+        except ValueError:
+            party_count = 0
+        if party_count < 1 or party_count > 999:
+            errors.append("Enter the number attending, including you.")
+        if len(notes) > 2000:
+            errors.append("Notes must be 2,000 characters or fewer.")
+        if errors:
+            for message in errors:
+                flash(message, "error")
+            return redirect(url_for("anniversary") + f"#event-{event_id}")
+
+        conn.execute("""INSERT INTO anniversary_rsvps
+            (event_id,name,contact,party_count,notes,created) VALUES(?,?,?,?,?,?)""",
+                     (event_id, name, contact, party_count, notes, datetime.utcnow().isoformat(timespec="seconds")))
+        conn.commit()
+        flash("Thank you. Your RSVP has been received.", "ok")
+        return redirect(url_for("anniversary") + f"#event-{event_id}")
 
     @app.route("/")
     @need()
@@ -5592,6 +5653,62 @@ def create_app(config=None):
         return render_template("style_guide.html", font_styles=all_fonts())
 
     # ---------- admin ----------
+    @app.route("/admin/anniversary", methods=["GET", "POST"])
+    @need("admin", "editor")
+    def anniversary_admin():
+        conn = db()
+        if request.method == "POST":
+            action = request.form.get("action")
+            if action in ("add_event", "save_event"):
+                event_date = request.form.get("event_date", "").strip()
+                try:
+                    event_date = date.fromisoformat(event_date).isoformat()
+                except ValueError:
+                    flash("Enter a valid event date.", "error")
+                    return redirect(url_for("anniversary_admin"))
+                title = request.form.get("title", "").strip()
+                summary = request.form.get("summary", "").strip()
+                if len(title) > 160 or len(summary) > 2000:
+                    flash("Event titles must be 160 characters or fewer and details 2,000 characters or fewer.", "error")
+                    return redirect(url_for("anniversary_admin"))
+                if action == "add_event":
+                    slug = "anniversary-" + event_date + "-" + secrets.token_hex(4)
+                    position = conn.execute("SELECT COALESCE(MAX(position),-1)+1 FROM anniversary_events").fetchone()[0]
+                    conn.execute("""INSERT INTO anniversary_events
+                        (slug,title,event_date,summary,rsvp_open,published,position)
+                        VALUES(?,?,?,?,?,?,?)""",
+                                 (slug, title, event_date, summary,
+                                  1 if request.form.get("rsvp_open") else 0,
+                                  1 if request.form.get("published") else 0, position))
+                else:
+                    event_id = int(request.form.get("event_id", 0))
+                    if not conn.execute("SELECT 1 FROM anniversary_events WHERE id=?", (event_id,)).fetchone():
+                        abort(404)
+                    conn.execute("""UPDATE anniversary_events
+                        SET title=?, event_date=?, summary=?, rsvp_open=?, published=?
+                        WHERE id=?""",
+                                 (title, event_date, summary,
+                                  1 if request.form.get("rsvp_open") else 0,
+                                  1 if request.form.get("published") else 0, event_id))
+                conn.commit()
+                flash("Anniversary event saved.", "ok")
+            elif action == "delete_rsvp":
+                conn.execute("DELETE FROM anniversary_rsvps WHERE id=?", (int(request.form.get("rsvp_id", 0)),))
+                conn.commit()
+                flash("RSVP deleted.", "ok")
+            else:
+                abort(400)
+            return redirect(url_for("anniversary_admin"))
+
+        events = conn.execute("""SELECT e.*,
+            COUNT(r.id) AS response_count, COALESCE(SUM(r.party_count),0) AS attendee_count
+            FROM anniversary_events e LEFT JOIN anniversary_rsvps r ON r.event_id=e.id
+            GROUP BY e.id ORDER BY e.event_date, e.position, e.id""").fetchall()
+        rsvps = conn.execute("""SELECT r.*, e.event_date, e.title AS event_title
+            FROM anniversary_rsvps r JOIN anniversary_events e ON e.id=r.event_id
+            ORDER BY e.event_date, r.created DESC, r.id DESC""").fetchall()
+        return render_template("anniversary_admin.html", events=events, rsvps=rsvps)
+
     @app.route("/admin/users", methods=["GET", "POST"])
     @need("admin", "editor")
     def users():

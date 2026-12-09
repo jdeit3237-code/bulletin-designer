@@ -43,7 +43,7 @@ Keep `SECRET_KEY` fixed; otherwise everyone is signed out on each restart. The d
 Reload the web app and open `https://YOURUSERNAME.pythonanywhere.com/`. Sign in as `admin` with the temporary password; you will be forced to change it. Then add editors and contributors under **Users**.
 
 ## 6. Updating and backups
-- Update: `cd ~/bulletin-designer && git pull`, then press **Reload** on the Web tab.
+- Update: `cd ~/bulletin-designer && git pull`, then press **Reload** on the Web tab. Database tables and the initial anniversary events are created automatically when the app reloads.
 - Back up `~/bulletin_data` regularly (download `bulletin.db` and `uploads/` from the Files tab).
 - Free-tier files and outbound internet are limited; the optional AI assistant needs outbound access to your provider.
 

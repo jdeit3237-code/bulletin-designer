@@ -1,0 +1,65 @@
+{% extends "base.html" %}{% block title %}Anniversary events and RSVPs{% endblock %}
+{% block content %}
+<h1>65th Anniversary events and RSVPs</h1>
+<p><a class="btn secondary" href="{{ url_for('anniversary') }}">View the public anniversary page</a></p>
+
+<h2>Events</h2>
+<p>Leave the title or details blank to use the neutral public placeholders. Unpublish an event to hide it without deleting its RSVPs.</p>
+{% for event in events %}
+<form method="post" class="anniversary-admin-event">
+  <input type="hidden" name="csrf" value="{{ csrf() }}">
+  <input type="hidden" name="action" value="save_event">
+  <input type="hidden" name="event_id" value="{{ event.id }}">
+  <fieldset>
+    <legend>{{ long_date(event.event_date) }}: {{ event.response_count }} response{{ '' if event.response_count == 1 else 's' }}, {{ event.attendee_count }} attending</legend>
+    <label for="date-{{ event.id }}">Date</label>
+    <input id="date-{{ event.id }}" name="event_date" type="date" value="{{ event.event_date }}" required>
+    <label for="title-{{ event.id }}">Event title (optional)</label>
+    <input id="title-{{ event.id }}" name="title" type="text" maxlength="160" value="{{ event.title }}">
+    <label for="summary-{{ event.id }}">Details (optional)</label>
+    <textarea id="summary-{{ event.id }}" name="summary" maxlength="2000" rows="4">{{ event.summary }}</textarea>
+    <label><input name="rsvp_open" type="checkbox" value="1" {{ 'checked' if event.rsvp_open }}> Accept RSVPs</label>
+    <label><input name="published" type="checkbox" value="1" {{ 'checked' if event.published }}> Show on public page</label>
+    <p><button class="btn">Save event</button></p>
+  </fieldset>
+</form>
+{% endfor %}
+
+<details class="admin-add-event">
+  <summary>Add another anniversary event</summary>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="add_event">
+    <label for="new-date">Date</label>
+    <input id="new-date" name="event_date" type="date" required>
+    <label for="new-title">Event title (optional)</label>
+    <input id="new-title" name="title" type="text" maxlength="160">
+    <label for="new-summary">Details (optional)</label>
+    <textarea id="new-summary" name="summary" maxlength="2000" rows="4"></textarea>
+    <label><input name="rsvp_open" type="checkbox" value="1" checked> Accept RSVPs</label>
+    <label><input name="published" type="checkbox" value="1" checked> Show on public page</label>
+    <p><button class="btn">Add event</button></p>
+  </form>
+</details>
+
+<h2>Submitted RSVPs</h2>
+<table>
+  <caption class="small">{{ rsvps|length }} RSVP response{{ '' if rsvps|length == 1 else 's' }}</caption>
+  <thead><tr><th scope="col">Event</th><th scope="col">Name</th><th scope="col">Contact</th><th scope="col">Attending</th><th scope="col">Notes</th><th scope="col">Received</th><th scope="col">Action</th></tr></thead>
+  <tbody>
+  {% for rsvp in rsvps %}
+    <tr>
+      <td>{{ long_date(rsvp.event_date) }}{% if rsvp.event_title %}<br>{{ rsvp.event_title }}{% endif %}</td>
+      <td>{{ rsvp.name }}</td>
+      <td>{{ rsvp.contact }}</td>
+      <td>{{ rsvp.party_count }}</td>
+      <td>{{ rsvp.notes or '—' }}</td>
+      <td>{{ rsvp.created[:10] }}</td>
+      <td><form method="post" onsubmit="return confirm('Delete this RSVP?');"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="delete_rsvp"><input type="hidden" name="rsvp_id" value="{{ rsvp.id }}"><button class="btn danger">Delete</button></form></td>
+    </tr>
+  {% else %}
+    <tr><td colspan="7">No RSVPs have been submitted yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

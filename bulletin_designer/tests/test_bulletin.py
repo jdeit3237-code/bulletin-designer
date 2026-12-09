@@ -68,6 +68,59 @@ def test_requires_login(app):
     assert app.test_client().get("/").status_code == 302
 
 
+def test_anniversary_page_is_public_with_seeded_events(app):
+    page = app.test_client().get("/65th-anniversary")
+    assert page.status_code == 200
+    assert "Celebrating 65 Years" in page.text
+    assert "Tuesday, January 12, 2027" in page.text
+    assert "Friday, May 21, 2027" in page.text
+    assert page.text.count("RSVP for this event") == 2
+    assert "Historical photo gallery" in page.text
+
+
+def test_anniversary_rsvp_validates_and_is_visible_to_admin(app):
+    public = app.test_client()
+    token = tok(public, "/65th-anniversary")
+    invalid = public.post("/65th-anniversary/events/1/rsvp", data={
+        "name": "", "contact": "x", "party_count": "0", "notes": "", "csrf": token,
+    }, follow_redirects=True)
+    assert "Enter your name" in invalid.text
+    assert "Enter the number attending" in invalid.text
+
+    token = tok(public, "/65th-anniversary")
+    saved = public.post("/65th-anniversary/events/1/rsvp", data={
+        "name": "Pat Parishioner", "contact": "pat@example.org", "party_count": "3",
+        "notes": "Please contact me by email.", "csrf": token,
+    }, follow_redirects=True)
+    assert "Your RSVP has been received" in saved.text
+
+    admin = setup_admin(app)
+    review = admin.get("/admin/anniversary")
+    assert review.status_code == 200
+    assert "Pat Parishioner" in review.text
+    assert "pat@example.org" in review.text
+    assert "3 attending" in review.text
+
+
+def test_anniversary_admin_can_revise_and_add_events(app):
+    admin = setup_admin(app)
+    token = tok(admin, "/admin/anniversary")
+    admin.post("/admin/anniversary", data={
+        "action": "save_event", "event_id": "1", "event_date": "2027-01-12",
+        "title": "Updated event name", "summary": "Updated details",
+        "rsvp_open": "1", "published": "1", "csrf": token,
+    })
+    token = tok(admin, "/admin/anniversary")
+    admin.post("/admin/anniversary", data={
+        "action": "add_event", "event_date": "2027-09-01", "title": "",
+        "summary": "", "rsvp_open": "1", "published": "1", "csrf": token,
+    })
+    page = app.test_client().get("/65th-anniversary").text
+    assert "Updated event name" in page and "Updated details" in page
+    assert "Wednesday, September 1, 2027" in page
+    assert page.count("RSVP for this event") == 3
+
+
 def create_bulletin(c, day="2026-10-25"):
     c.post("/bulletins/new", data={"sunday": day, "csrf": tok(c)})
 
