@@ -668,6 +668,43 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .concept-grid img { display: block; width: 100%; height: auto; aspect-ratio: 1; object-fit: contain; }
 .concept-grid figcaption { display: flex; min-height: 8em; flex-direction: column; gap: .4em; padding: 1em; color: #fff; background: var(--ann-navy); }
 .concept-grid figcaption strong { color: var(--ann-gold-light); font: bold 16pt "Helvetica Neue", Arial, sans-serif; }
+.anniversary-vote, .anniversary-vote-result { margin: 2em 0; padding: clamp(1.2em, 3vw, 2em); border: 2px solid var(--ann-line);
+  border-radius: 14px; background: #fff; box-shadow: 0 5px 18px rgba(6,43,79,.1); scroll-margin-top: 6em; }
+.anniversary-vote-result { border-width: 4px; background: var(--ann-cream); }
+.anniversary-vote .eyebrow, .anniversary-vote-result .eyebrow { color: var(--ann-blue); }
+.anniversary-ballot { display: grid; max-width: 44em; grid-template-columns: minmax(8em, auto) minmax(12em, 1fr);
+  gap: .8em 1em; align-items: center; }
+.anniversary-ballot label { margin: 0; color: var(--ann-navy); font-weight: bold; }
+.anniversary-ballot select { width: 100%; }
+.anniversary-ballot .btn { grid-column: 2; justify-self: start; }
+.anniversary-concept-admin { display: grid; grid-template-columns: repeat(auto-fit, minmax(18em, 1fr)); gap: 1em; margin: 1em 0 2em; }
+.anniversary-concept-admin form { padding: 1em; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
+.anniversary-concept-admin img { display: block; width: 100%; max-height: 20em; object-fit: contain; background: #062b4f; }
+.anniversary-results-control { margin: 1em 0 2.5em; padding: 1em; border: 2px solid var(--line); border-radius: 8px; }
+.anniversary-team-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(16em, 1fr)); gap: 1.2em; }
+.anniversary-team-grid article { padding: 1.3em; border: 2px solid var(--ann-line); border-radius: 12px; background: var(--ann-cream); }
+.anniversary-team-grid article h3 { margin-top: 0; }
+.anniversary-calendar { display: grid; gap: 1em; }
+.anniversary-calendar > article { display: grid; grid-template-columns: minmax(12em, 16em) 1fr; overflow: hidden;
+  border: 2px solid #c5d8e8; border-radius: 12px; background: #fff; box-shadow: 0 4px 14px rgba(6,43,79,.1); }
+.anniversary-calendar-date { display: flex; flex-direction: column; justify-content: center; gap: .3em; padding: 1.2em;
+  color: #fff; background: var(--ann-navy); border-right: 5px solid var(--ann-gold); }
+.anniversary-calendar-date strong { font-size: 15pt; }
+.anniversary-calendar-project { padding: 1.2em; }
+.anniversary-calendar-project h3 { margin: .15em 0; }
+.anniversary-calendar-project details { margin-top: .8em; padding: .7em; border: 1px solid var(--ann-line); border-radius: 8px; }
+.anniversary-calendar-project form { margin-top: .7em; }
+.anniversary-calendar > article.is-full { opacity: .8; }
+.anniversary-volunteer form { max-width: 46em; }
+.anniversary-team-admin, .anniversary-member-list, .anniversary-slot-admin { display: grid; grid-template-columns: repeat(auto-fit, minmax(20em, 1fr)); gap: 1em; }
+.anniversary-team-admin form, .anniversary-member-list > form, .anniversary-slot-admin form {
+  padding: 1em; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
+.anniversary-parishioner-admin { display: grid; grid-template-columns: repeat(auto-fit, minmax(20em, 1fr)); gap: 1em; margin-bottom: 2.5em; }
+.anniversary-parishioner-admin form { padding: 1em; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
+.anniversary-member-list > form.pending { border-color: #b27800; background: #fff9e6; }
+.anniversary-member-list { margin-bottom: 2.5em; }
+.anniversary-slot-admin { margin-bottom: 1.5em; }
+.status-chip { display: inline-block; padding: .2em .5em; color: #5c3c00; border-radius: 1em; background: #f2d781; font-size: 12pt; }
 .upload-ready-placeholder { margin: 2em 0; padding: 1.5em; border: 3px dashed var(--ann-line); border-radius: 12px; background: var(--ann-cream); }
 .history-placeholder { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5em; align-items: start; }
 .history-gallery { margin-top: 2em; }
@@ -706,4 +743,8 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
   .anniversary-page-title { padding: 1.5em; }
   .anniversary-page-title h1 { font-size: clamp(27pt, 11vw, 38pt); }
   .anniversary-rsvp-form { padding: 1em; }
+  .anniversary-ballot { grid-template-columns: 1fr; }
+  .anniversary-ballot .btn { grid-column: 1; width: 100%; }
+  .anniversary-calendar > article { grid-template-columns: 1fr; }
+  .anniversary-calendar-date { border-right: 0; border-bottom: 5px solid var(--ann-gold); }
 }

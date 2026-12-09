@@ -13,14 +13,24 @@
         <p>{{ long_date(event.event_date) }}</p>
         <h2 id="event-title-{{ event.id }}">{{ event.title or '65th Anniversary event' }}</h2>
         <p>{{ event.summary or 'Additional details will be shared as plans are confirmed.' }}</p>
+        {% if event.rsvp_phase == 'registered' %}
+        <p><strong>Priority phase:</strong> registered active parish households only.</p>
+        {% elif event.rsvp_phase == 'registered_guests' %}
+        <p><strong>Priority phase:</strong> registered active parish households and their guests.</p>
+        {% else %}
+        <p><strong>Registration is open to everyone.</strong></p>
+        {% endif %}
       </div>
       {% if event.rsvp_open %}
       <form method="post" action="{{ url_for('anniversary_rsvp', event_id=event.id) }}" class="anniversary-rsvp-form">
         <input type="hidden" name="csrf" value="{{ csrf() }}">
         <label for="name-{{ event.id }}">Name</label>
         <input id="name-{{ event.id }}" name="name" type="text" maxlength="120" autocomplete="name" required>
-        <label for="contact-{{ event.id }}">Email address or phone number</label>
-        <input id="contact-{{ event.id }}" name="contact" type="text" maxlength="200" autocomplete="email" required>
+        <label for="email-{{ event.id }}">Registered email address</label>
+        <input id="email-{{ event.id }}" name="email" type="email" maxlength="200" autocomplete="email">
+        <label for="phone-{{ event.id }}">Registered phone number</label>
+        <input id="phone-{{ event.id }}" name="phone" type="tel" maxlength="30" autocomplete="tel">
+        <p class="small">Enter at least one. During priority registration, it must match the active parishioner list.</p>
         <label for="count-{{ event.id }}">Number attending, including you</label>
         <input id="count-{{ event.id }}" name="party_count" type="number" min="1" max="999" step="1" value="1" required>
         <label for="notes-{{ event.id }}">Notes (optional)</label>

@@ -1,0 +1,99 @@
+{% extends "anniversary_base.html" %}{% block title %}Anniversary Teams &amp; Volunteers{% endblock %}
+{% block content %}
+<div class="anniversary-page anniversary-subpage">
+  <header class="anniversary-page-title">
+    <p class="eyebrow">Help celebrate</p>
+    <h1>Teams &amp; Volunteers</h1>
+    <p>Explore the anniversary responsibility teams and volunteer where your interests and experience are the best fit.</p>
+  </header>
+
+  <section aria-labelledby="team-list-heading">
+    <h2 id="team-list-heading">Anniversary teams</h2>
+    <div class="anniversary-team-grid">
+      {% for team in teams %}
+      <article>
+        <h3>{{ team.name }}</h3>
+        <p>{{ team.description or 'More details about this team will be added as planning continues.' }}</p>
+        <a href="#volunteer">Volunteer for this team</a>
+      </article>
+      {% else %}
+      <div class="upload-ready-placeholder">
+        <h3>Teams are being organized</h3>
+        <p>Responsibility groups will appear here as anniversary planning develops.</p>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="anniversary-section" id="volunteer-calendar" aria-labelledby="calendar-heading">
+    <p class="eyebrow">Projects and hours</p>
+    <h2 id="calendar-heading">Volunteer calendar</h2>
+    <p>Choose an anniversary project and volunteer time. The number of openings is shown without publishing volunteer names or contact information.</p>
+    <div class="anniversary-calendar">
+    {% for slot in slots %}
+      <article class="{{ 'is-full' if slot.reserved >= slot.capacity }}">
+        <div class="anniversary-calendar-date">
+          <strong>{{ long_date(slot.shift_date) }}</strong>
+          {% if slot.start_time %}<span>{{ slot.start_time }}{% if slot.end_time %}–{{ slot.end_time }}{% endif %}</span>{% endif %}
+        </div>
+        <div class="anniversary-calendar-project">
+          <p class="eyebrow">{{ slot.team_name }}</p>
+          <h3>{{ slot.title }}</h3>
+          {% if slot.description %}<p>{{ slot.description }}</p>{% endif %}
+          <p><strong>{{ slot.volunteer_hours|round(1) }} volunteer hour{{ '' if slot.volunteer_hours == 1 else 's' }}</strong>
+            · {{ slot.capacity - slot.reserved }} of {{ slot.capacity }} opening{{ '' if slot.capacity == 1 else 's' }} available</p>
+          {% if slot.reserved < slot.capacity %}
+          <details>
+            <summary>Sign up for this project</summary>
+            <form method="post" action="{{ url_for('anniversary_shift_signup') }}">
+              <input type="hidden" name="csrf" value="{{ csrf() }}">
+              <input type="hidden" name="slot_id" value="{{ slot.id }}">
+              <label for="shift-name-{{ slot.id }}">Your name</label>
+              <input id="shift-name-{{ slot.id }}" name="name" type="text" maxlength="160" autocomplete="name" required>
+              <label for="shift-contact-{{ slot.id }}">Email address or phone number</label>
+              <input id="shift-contact-{{ slot.id }}" name="contact" type="text" maxlength="240" required>
+              <label for="shift-notes-{{ slot.id }}">Notes (optional)</label>
+              <textarea id="shift-notes-{{ slot.id }}" name="notes" maxlength="1000" rows="3"></textarea>
+              <p><button class="btn anniversary-jump">Submit calendar signup</button></p>
+            </form>
+          </details>
+          {% else %}
+          <p class="rsvp-closed">This volunteer time is currently full.</p>
+          {% endif %}
+        </div>
+      </article>
+    {% else %}
+      <div class="upload-ready-placeholder">
+        <h3>Volunteer projects are being scheduled</h3>
+        <p>Projects, dates, and volunteer hours will appear here as plans are finalized.</p>
+      </div>
+    {% endfor %}
+    </div>
+  </section>
+
+  <section class="anniversary-vote anniversary-volunteer" id="volunteer" aria-labelledby="volunteer-heading">
+    <p class="eyebrow">Volunteer signup</p>
+    <h2 id="volunteer-heading">Join an anniversary team</h2>
+    {% if teams %}
+    <p>Submit your interest below. Your contact information is private and will only be available to administrators coordinating the anniversary.</p>
+    <form method="post" action="{{ url_for('anniversary_volunteer') }}">
+      <input type="hidden" name="csrf" value="{{ csrf() }}">
+      <label for="volunteer-team">Team</label>
+      <select id="volunteer-team" name="team_id" required>
+        <option value="">Choose a team</option>
+        {% for team in teams %}<option value="{{ team.id }}">{{ team.name }}</option>{% endfor %}
+      </select>
+      <label for="volunteer-name">Your name</label>
+      <input id="volunteer-name" name="name" type="text" maxlength="160" autocomplete="name" required>
+      <label for="volunteer-contact">Email address or phone number</label>
+      <input id="volunteer-contact" name="contact" type="text" maxlength="240" autocomplete="email" required>
+      <label for="volunteer-notes">Interests, experience, or availability (optional)</label>
+      <textarea id="volunteer-notes" name="notes" maxlength="2000" rows="5"></textarea>
+      <p><button class="btn anniversary-jump">Submit volunteer signup</button></p>
+    </form>
+    {% else %}
+    <p>Volunteer signup will open when the first anniversary team is published.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

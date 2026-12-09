@@ -3,6 +3,292 @@
 <h1>65th Anniversary events and RSVPs</h1>
 <p><a class="btn secondary" href="{{ url_for('anniversary') }}">View the public anniversary page</a></p>
 
+{% if g.user.role == 'admin' %}
+<h2>Logo concepts and private voting results</h2>
+<p>Active users can rank their top three concepts on the Graphics page. Only administrators can see these totals until an administrator publishes the result.</p>
+
+<details class="admin-add-event">
+  <summary>Add another logo concept</summary>
+  <form method="post" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="add_concept">
+    <label for="concept-image">Image (JPG, PNG, GIF, or WebP)</label>
+    <input id="concept-image" name="concept_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" required>
+    <label for="concept-title">Concept name</label>
+    <input id="concept-title" name="title" type="text" maxlength="120" required>
+    <label for="concept-description">Short description (optional)</label>
+    <textarea id="concept-description" name="description" maxlength="1000" rows="3"></textarea>
+    <label for="concept-alt">Alternative text</label>
+    <textarea id="concept-alt" name="alt" maxlength="500" rows="3" required></textarea>
+    <p class="small">Describe the important visual details for people who cannot see the image.</p>
+    <p><button class="btn">Add and publish concept</button></p>
+  </form>
+</details>
+
+<div class="anniversary-concept-admin">
+{% for concept in concepts %}
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="save_concept">
+    <input type="hidden" name="concept_id" value="{{ concept.id }}">
+    <img src="{{ anniversary_concept_url(concept) }}" alt="{{ concept.alt }}">
+    <label for="concept-title-{{ concept.id }}">Concept name</label>
+    <input id="concept-title-{{ concept.id }}" name="title" type="text" maxlength="120" value="{{ concept.title }}" required>
+    <label for="concept-description-{{ concept.id }}">Short description</label>
+    <textarea id="concept-description-{{ concept.id }}" name="description" maxlength="1000" rows="3">{{ concept.description }}</textarea>
+    <label for="concept-alt-{{ concept.id }}">Alternative text</label>
+    <textarea id="concept-alt-{{ concept.id }}" name="alt" maxlength="500" rows="3" required>{{ concept.alt }}</textarea>
+    <label for="concept-position-{{ concept.id }}">Display order</label>
+    <input id="concept-position-{{ concept.id }}" name="position" type="number" value="{{ concept.position }}">
+    <label><input name="active" type="checkbox" value="1" {{ 'checked' if concept.active }}> Published and available to vote for</label>
+    <p><button class="btn">Save concept</button></p>
+  </form>
+{% endfor %}
+</div>
+
+<h3>Current private ranking</h3>
+<p>{{ ballot_count }} completed ballot{{ '' if ballot_count == 1 else 's' }}. Points are awarded 3 for first choice, 2 for second, and 1 for third.</p>
+<div class="table-scroll">
+<table>
+  <thead><tr><th scope="col">Rank</th><th scope="col">Concept</th><th scope="col">Points</th><th scope="col">First</th><th scope="col">Second</th><th scope="col">Third</th></tr></thead>
+  <tbody>
+  {% for concept in results %}
+    <tr><td>{{ loop.index }}</td><td>{{ concept.title }}</td><td><strong>{{ concept.score }}</strong></td><td>{{ concept.first_votes }}</td><td>{{ concept.second_votes }}</td><td>{{ concept.third_votes }}</td></tr>
+  {% else %}
+    <tr><td colspan="6">No published concepts are available.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<form method="post" class="anniversary-results-control">
+  <input type="hidden" name="csrf" value="{{ csrf() }}">
+  <input type="hidden" name="action" value="results_visibility">
+  <label><input name="public" type="checkbox" value="1" {{ 'checked' if results_public }}> Publish the current top selection on the public Graphics page</label>
+  <p><button class="btn">Save result visibility</button></p>
+</form>
+
+<h2>Teams, assigned members, and volunteer signups</h2>
+<p>Create responsibility groups, assign members directly, and review public volunteer requests. Names and contact details remain private on this administration page.</p>
+<details class="admin-add-event">
+  <summary>Add an anniversary team</summary>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="add_team">
+    <label for="new-team-name">Team name</label>
+    <input id="new-team-name" name="name" type="text" maxlength="160" required>
+    <label for="new-team-description">Public description</label>
+    <textarea id="new-team-description" name="description" maxlength="2000" rows="4"></textarea>
+    <p><button class="btn">Add team</button></p>
+  </form>
+</details>
+
+<div class="anniversary-team-admin">
+{% for team in teams %}
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="save_team">
+    <input type="hidden" name="team_id" value="{{ team.id }}">
+    <h3>{{ team.name }}</h3>
+    <p class="small">{{ team.member_count }} approved member{{ '' if team.member_count == 1 else 's' }}; {{ team.pending_count }} pending volunteer{{ '' if team.pending_count == 1 else 's' }}</p>
+    <label for="team-name-{{ team.id }}">Team name</label>
+    <input id="team-name-{{ team.id }}" name="name" type="text" maxlength="160" value="{{ team.name }}" required>
+    <label for="team-description-{{ team.id }}">Public description</label>
+    <textarea id="team-description-{{ team.id }}" name="description" maxlength="2000" rows="4">{{ team.description }}</textarea>
+    <label for="team-position-{{ team.id }}">Display order</label>
+    <input id="team-position-{{ team.id }}" name="position" type="number" value="{{ team.position }}">
+    <label><input name="active" type="checkbox" value="1" {{ 'checked' if team.active }}> Published and accepting volunteer signups</label>
+    <p><button class="btn">Save team</button></p>
+  </form>
+{% endfor %}
+</div>
+
+{% if teams %}
+<details class="admin-add-event">
+  <summary>Assign a member to a team</summary>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="add_team_member">
+    <label for="assigned-team">Team</label>
+    <select id="assigned-team" name="team_id" required>
+      {% for team in teams %}<option value="{{ team.id }}">{{ team.name }}</option>{% endfor %}
+    </select>
+    <label for="assigned-name">Member name</label>
+    <input id="assigned-name" name="name" type="text" maxlength="160" required>
+    <label for="assigned-contact">Contact information (optional)</label>
+    <input id="assigned-contact" name="contact" type="text" maxlength="240">
+    <label for="assigned-responsibility">Responsibility or role (optional)</label>
+    <input id="assigned-responsibility" name="responsibility" type="text" maxlength="240">
+    <label for="assigned-notes">Private notes (optional)</label>
+    <textarea id="assigned-notes" name="notes" maxlength="2000" rows="3"></textarea>
+    <p><button class="btn">Assign member</button></p>
+  </form>
+</details>
+{% endif %}
+
+<h3>Project and volunteer-hours calendar</h3>
+{% if teams %}
+<details class="admin-add-event">
+  <summary>Add a project or volunteer opportunity</summary>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="add_volunteer_slot">
+    <label for="slot-team">Team</label>
+    <select id="slot-team" name="team_id" required>
+      {% for team in teams %}<option value="{{ team.id }}">{{ team.name }}</option>{% endfor %}
+    </select>
+    <label for="slot-title">Project or opportunity name</label>
+    <input id="slot-title" name="title" type="text" maxlength="160" required>
+    <label for="slot-date">Date</label>
+    <input id="slot-date" name="shift_date" type="date" required>
+    <div class="inline-fields">
+      <label>Start time <input name="start_time" type="time"></label>
+      <label>End time <input name="end_time" type="time"></label>
+      <label>Volunteer hours <input name="volunteer_hours" type="number" min="0" max="24" step="0.25" value="0" required></label>
+      <label>Volunteer capacity <input name="capacity" type="number" min="1" max="999" value="1" required></label>
+    </div>
+    <label for="slot-description">Public project details</label>
+    <textarea id="slot-description" name="description" maxlength="2000" rows="4"></textarea>
+    <p><button class="btn">Add to volunteer calendar</button></p>
+  </form>
+</details>
+{% endif %}
+
+<div class="anniversary-slot-admin">
+{% for slot in volunteer_slots %}
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="save_volunteer_slot">
+    <input type="hidden" name="slot_id" value="{{ slot.id }}">
+    <h4>{{ long_date(slot.shift_date) }}: {{ slot.title }}</h4>
+    <p class="small">{{ slot.reserved }} of {{ slot.capacity }} places reserved or approved</p>
+    <label for="slot-team-{{ slot.id }}">Team</label>
+    <select id="slot-team-{{ slot.id }}" name="team_id">
+      {% for team in teams %}<option value="{{ team.id }}" {{ 'selected' if team.id == slot.team_id }}>{{ team.name }}</option>{% endfor %}
+    </select>
+    <label for="slot-title-{{ slot.id }}">Project name</label>
+    <input id="slot-title-{{ slot.id }}" name="title" type="text" maxlength="160" value="{{ slot.title }}" required>
+    <label for="slot-date-{{ slot.id }}">Date</label>
+    <input id="slot-date-{{ slot.id }}" name="shift_date" type="date" value="{{ slot.shift_date }}" required>
+    <label for="slot-start-{{ slot.id }}">Start time</label>
+    <input id="slot-start-{{ slot.id }}" name="start_time" type="time" value="{{ slot.start_time }}">
+    <label for="slot-end-{{ slot.id }}">End time</label>
+    <input id="slot-end-{{ slot.id }}" name="end_time" type="time" value="{{ slot.end_time }}">
+    <label for="slot-hours-{{ slot.id }}">Volunteer hours</label>
+    <input id="slot-hours-{{ slot.id }}" name="volunteer_hours" type="number" min="0" max="24" step="0.25" value="{{ slot.volunteer_hours }}" required>
+    <label for="slot-capacity-{{ slot.id }}">Volunteer capacity</label>
+    <input id="slot-capacity-{{ slot.id }}" name="capacity" type="number" min="1" max="999" value="{{ slot.capacity }}" required>
+    <label for="slot-description-{{ slot.id }}">Public project details</label>
+    <textarea id="slot-description-{{ slot.id }}" name="description" maxlength="2000" rows="3">{{ slot.description }}</textarea>
+    <label><input name="active" type="checkbox" value="1" {{ 'checked' if slot.active }}> Show on the public volunteer calendar</label>
+    <p><button class="btn">Save calendar project</button></p>
+  </form>
+{% endfor %}
+</div>
+
+<h4>Calendar signup requests</h4>
+<div class="table-scroll">
+<table>
+  <thead><tr><th scope="col">Project</th><th scope="col">Volunteer</th><th scope="col">Contact</th><th scope="col">Notes</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
+  <tbody>
+  {% for signup in shift_signups %}
+    <tr>
+      <td>{{ long_date(signup.shift_date) }}{% if signup.start_time %}, {{ signup.start_time }}{% endif %}<br>{{ signup.team_name }}: {{ signup.project_title }}</td>
+      <td>{{ signup.name }}</td><td>{{ signup.contact }}</td><td>{{ signup.notes or '—' }}</td>
+      <td>
+        <form method="post">
+          <input type="hidden" name="csrf" value="{{ csrf() }}">
+          <input type="hidden" name="action" value="save_shift_signup">
+          <input type="hidden" name="signup_id" value="{{ signup.id }}">
+          <select name="status" aria-label="Status for {{ signup.name }}">
+            {% for value, label in (('pending','Pending'),('approved','Approved'),('declined','Declined')) %}
+            <option value="{{ value }}" {{ 'selected' if signup.status == value }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+          <button class="btn">Save</button>
+        </form>
+      </td>
+      <td><form method="post" onsubmit="return confirm('Remove this calendar signup?');"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="delete_shift_signup"><input type="hidden" name="signup_id" value="{{ signup.id }}"><button class="btn danger">Remove</button></form></td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6">No calendar signups yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+<h3>Team roster and volunteer requests</h3>
+<div class="anniversary-member-list">
+{% for member in team_members %}
+  <form method="post" class="{{ 'pending' if member.status == 'pending' }}">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="member_id" value="{{ member.id }}">
+    <h4>{{ member.name }}{% if member.source == 'volunteer' %} <span class="status-chip">Volunteer signup</span>{% endif %}</h4>
+    <label for="member-team-{{ member.id }}">Team</label>
+    <select id="member-team-{{ member.id }}" name="team_id">
+      {% for team in teams %}<option value="{{ team.id }}" {{ 'selected' if team.id == member.team_id }}>{{ team.name }}</option>{% endfor %}
+    </select>
+    <label for="member-name-{{ member.id }}">Name</label>
+    <input id="member-name-{{ member.id }}" name="name" type="text" maxlength="160" value="{{ member.name }}" required>
+    <label for="member-contact-{{ member.id }}">Contact</label>
+    <input id="member-contact-{{ member.id }}" name="contact" type="text" maxlength="240" value="{{ member.contact }}">
+    <label for="member-responsibility-{{ member.id }}">Responsibility or role</label>
+    <input id="member-responsibility-{{ member.id }}" name="responsibility" type="text" maxlength="240" value="{{ member.responsibility }}">
+    <label for="member-notes-{{ member.id }}">Private notes / volunteer interests</label>
+    <textarea id="member-notes-{{ member.id }}" name="notes" maxlength="2000" rows="3">{{ member.notes }}</textarea>
+    <label for="member-status-{{ member.id }}">Status</label>
+    <select id="member-status-{{ member.id }}" name="status">
+      {% for value, label in (('pending','Pending review'),('approved','Approved member'),('declined','Declined')) %}
+      <option value="{{ value }}" {{ 'selected' if member.status == value }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <p><button class="btn" name="action" value="save_team_member">Save member</button>
+      <button class="btn danger" name="action" value="delete_team_member" onclick="return confirm('Remove this team member or signup?');">Remove</button></p>
+  </form>
+{% else %}
+  <p>No team members or volunteer requests yet.</p>
+{% endfor %}
+</div>
+
+<h2>Active parishioner priority list</h2>
+<p>This private list verifies priority RSVPs by registered email or phone. It is never shown on public anniversary pages.</p>
+<details class="admin-add-event">
+  <summary>Upload active parishioner households</summary>
+  <form method="post" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="import_parishioners">
+    <label for="parishioner-csv">CSV file</label>
+    <input id="parishioner-csv" name="parishioner_csv" type="file" accept=".csv,text/csv" required>
+    <p class="small">Use columns: <code>household_name,email,phone,household_size,notes</code>. Each row needs a household name, an email or phone, and a household size from 1 to 50.</p>
+    <label><input name="replace" type="checkbox" value="1"> Deactivate households missing from this upload (use for a complete replacement list)</label>
+    <p><button class="btn">Import parishioner list</button></p>
+  </form>
+</details>
+<div class="anniversary-parishioner-admin">
+{% for parishioner in parishioners %}
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="save_parishioner">
+    <input type="hidden" name="parishioner_id" value="{{ parishioner.id }}">
+    <label for="household-{{ parishioner.id }}">Household name</label>
+    <input id="household-{{ parishioner.id }}" name="household_name" type="text" maxlength="160" value="{{ parishioner.household_name }}" required>
+    <label for="household-email-{{ parishioner.id }}">Registered email</label>
+    <input id="household-email-{{ parishioner.id }}" name="email" type="email" maxlength="200" value="{{ parishioner.email }}">
+    <label for="household-phone-{{ parishioner.id }}">Registered phone</label>
+    <input id="household-phone-{{ parishioner.id }}" name="phone" type="tel" maxlength="30" value="{{ parishioner.phone }}">
+    <label for="household-size-{{ parishioner.id }}">Registered family members</label>
+    <input id="household-size-{{ parishioner.id }}" name="household_size" type="number" min="1" max="50" value="{{ parishioner.household_size }}" required>
+    <label for="household-notes-{{ parishioner.id }}">Private notes</label>
+    <textarea id="household-notes-{{ parishioner.id }}" name="notes" maxlength="1000" rows="2">{{ parishioner.notes }}</textarea>
+    <label><input name="active" type="checkbox" value="1" {{ 'checked' if parishioner.active }}> Active parish household</label>
+    <p class="small">{{ parishioner.rsvp_count }} priority RSVP{{ '' if parishioner.rsvp_count == 1 else 's' }} linked</p>
+    <p><button class="btn">Save household</button></p>
+  </form>
+{% else %}
+  <p>No parishioner households have been imported.</p>
+{% endfor %}
+</div>
+{% endif %}
+
 <h2>Events</h2>
 <p>Leave the title or details blank to use the neutral public placeholders. Unpublish an event to hide it without deleting its RSVPs.</p>
 {% for event in events %}
@@ -18,6 +304,12 @@
     <input id="title-{{ event.id }}" name="title" type="text" maxlength="160" value="{{ event.title }}">
     <label for="summary-{{ event.id }}">Details (optional)</label>
     <textarea id="summary-{{ event.id }}" name="summary" maxlength="2000" rows="4">{{ event.summary }}</textarea>
+    <label for="phase-{{ event.id }}">RSVP access phase</label>
+    <select id="phase-{{ event.id }}" name="rsvp_phase">
+      <option value="registered" {{ 'selected' if event.rsvp_phase == 'registered' }}>1. Registered active household members only</option>
+      <option value="registered_guests" {{ 'selected' if event.rsvp_phase == 'registered_guests' }}>2. Registered households plus extended family and friends</option>
+      <option value="public" {{ 'selected' if event.rsvp_phase == 'public' }}>3. Open to everyone, including non-active parishioners</option>
+    </select>
     <label><input name="rsvp_open" type="checkbox" value="1" {{ 'checked' if event.rsvp_open }}> Accept RSVPs</label>
     <label><input name="published" type="checkbox" value="1" {{ 'checked' if event.published }}> Show on public page</label>
     <p><button class="btn">Save event</button></p>
@@ -36,6 +328,12 @@
     <input id="new-title" name="title" type="text" maxlength="160">
     <label for="new-summary">Details (optional)</label>
     <textarea id="new-summary" name="summary" maxlength="2000" rows="4"></textarea>
+    <label for="new-phase">RSVP access phase</label>
+    <select id="new-phase" name="rsvp_phase">
+      <option value="registered">1. Registered active household members only</option>
+      <option value="registered_guests">2. Registered households plus extended family and friends</option>
+      <option value="public" selected>3. Open to everyone, including non-active parishioners</option>
+    </select>
     <label><input name="rsvp_open" type="checkbox" value="1" checked> Accept RSVPs</label>
     <label><input name="published" type="checkbox" value="1" checked> Show on public page</label>
     <p><button class="btn">Add event</button></p>

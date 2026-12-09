@@ -10,6 +10,7 @@
     <nav aria-label="Anniversary">
       <a href="{{ url_for('anniversary') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary' }}>Home</a>
       <a href="{{ url_for('anniversary_rsvp_page') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_rsvp_page', 'anniversary_rsvp') }}>RSVP</a>
+      <a href="{{ url_for('anniversary_teams') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_teams', 'anniversary_volunteer') }}>Teams &amp; Volunteers</a>
       <a href="{{ url_for('anniversary_graphics') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_graphics' }}>Graphics</a>
       <a href="{{ url_for('anniversary_history') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_history' }}>History &amp; Photos</a>
       <a class="back-to-bulletin" href="{{ url_for('dashboard') if g.user else url_for('login') }}">Back to Bulletin</a>

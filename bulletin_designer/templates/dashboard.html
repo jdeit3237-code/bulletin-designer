@@ -5,9 +5,9 @@
   <div>
     <p class="eyebrow">Parish celebration</p>
     <h2 id="anniversary-callout-title">St. Peter 65th Anniversary</h2>
-    <p>The public anniversary page includes the upcoming event calendar and a separate RSVP form for each event.</p>
+    <p>The public anniversary site includes events, priority RSVPs, teams, volunteer projects, logo voting, and history.</p>
   </div>
-  <p><a class="btn" href="{{ url_for('anniversary') }}">View anniversary page</a>{% if g.user.role in ('admin','editor') %} <a class="btn secondary" href="{{ url_for('anniversary_admin') }}">Manage events and RSVPs</a>{% endif %}</p>
+  <p><a class="btn" href="{{ url_for('anniversary') }}">View anniversary page</a>{% if g.user.role in ('admin','editor') %} <a class="btn secondary" href="{{ url_for('anniversary_admin') }}">Manage anniversary</a>{% endif %}</p>
 </section>
 {% if g.user.role in ('admin','editor') %}
 <form method="post" action="{{ url_for('new_bulletin') }}">

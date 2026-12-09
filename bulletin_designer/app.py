@@ -1,5 +1,6 @@
 """St. Peter the Fisherman weekly bulletin designer (standalone Flask app)."""
 import base64
+import csv
 import hashlib
 import io
 import time
@@ -59,7 +60,9 @@ ROLE_HELP = {
     "viewer": "Read-only access to drafts and published bulletins.",
 }
 PUBLIC_PAGES = {"anniversary", "anniversary_rsvp_page", "anniversary_rsvp",
-                "anniversary_graphics", "anniversary_history"}
+                "anniversary_graphics", "anniversary_history", "anniversary_vote",
+                "anniversary_concept_image", "anniversary_teams", "anniversary_volunteer",
+                "anniversary_shift_signup"}
 WEBMASTER_PAGES = {"dashboard", "download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
 CHOIR_PAGES = {"choir_find", "choir_find_download", "choir_download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
 IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp"}
@@ -643,6 +646,39 @@ def create_app(config=None):
             name TEXT NOT NULL, contact TEXT NOT NULL, party_count INTEGER NOT NULL,
             notes TEXT DEFAULT '', created TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS anniversary_rsvps_event ON anniversary_rsvps(event_id, created);
+        CREATE TABLE IF NOT EXISTS anniversary_parishioners(id INTEGER PRIMARY KEY,
+            household_name TEXT NOT NULL, email TEXT DEFAULT '', phone TEXT DEFAULT '',
+            household_size INTEGER NOT NULL DEFAULT 1, active INTEGER DEFAULT 1,
+            notes TEXT DEFAULT '', created TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS anniversary_parishioners_email ON anniversary_parishioners(email, active);
+        CREATE INDEX IF NOT EXISTS anniversary_parishioners_phone ON anniversary_parishioners(phone, active);
+        CREATE TABLE IF NOT EXISTS anniversary_concepts(id INTEGER PRIMARY KEY, title TEXT NOT NULL,
+            description TEXT DEFAULT '', alt TEXT NOT NULL, image TEXT UNIQUE NOT NULL,
+            is_static INTEGER DEFAULT 0, active INTEGER DEFAULT 1, position INTEGER DEFAULT 0,
+            created TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS anniversary_votes(user_id INTEGER NOT NULL, concept_id INTEGER NOT NULL,
+            rank INTEGER NOT NULL, created TEXT NOT NULL, PRIMARY KEY(user_id, rank),
+            UNIQUE(user_id, concept_id));
+        CREATE TABLE IF NOT EXISTS anniversary_teams(id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+            description TEXT DEFAULT '', active INTEGER DEFAULT 1, position INTEGER DEFAULT 0,
+            created TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS anniversary_team_members(id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL,
+            name TEXT NOT NULL, contact TEXT NOT NULL, responsibility TEXT DEFAULT '',
+            notes TEXT DEFAULT '', source TEXT NOT NULL DEFAULT 'assigned',
+            status TEXT NOT NULL DEFAULT 'approved', created TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS anniversary_team_members_team ON anniversary_team_members(team_id, status, name);
+        CREATE TABLE IF NOT EXISTS anniversary_volunteer_slots(id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL,
+            shift_date TEXT NOT NULL, start_time TEXT DEFAULT '', end_time TEXT DEFAULT '',
+            title TEXT NOT NULL, description TEXT DEFAULT '', volunteer_hours REAL NOT NULL DEFAULT 0,
+            capacity INTEGER NOT NULL DEFAULT 1,
+            active INTEGER DEFAULT 1, created TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS anniversary_volunteer_slots_date
+            ON anniversary_volunteer_slots(shift_date, start_time, team_id);
+        CREATE TABLE IF NOT EXISTS anniversary_shift_signups(id INTEGER PRIMARY KEY, slot_id INTEGER NOT NULL,
+            name TEXT NOT NULL, contact TEXT NOT NULL, notes TEXT DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending', created TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS anniversary_shift_signups_slot
+            ON anniversary_shift_signups(slot_id, status, created);
         CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, bulletin_id INTEGER, label TEXT, snapshot TEXT, created TEXT, by TEXT);
         CREATE TABLE IF NOT EXISTS user_sections(user_id INTEGER, section_id INTEGER,
             PRIMARY KEY(user_id, section_id));
@@ -660,6 +696,12 @@ def create_app(config=None):
             for i, (slug, title, weekly, pages, hint) in enumerate(DEFAULT_SECTIONS):
                 conn.execute("INSERT INTO sections(slug,title,weekly,pages,position,hint) VALUES(?,?,?,?,?,?)",
                              (slug, title, weekly, pages, i, hint))
+        if "volunteer_hours" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_volunteer_slots)")}:
+            conn.execute("ALTER TABLE anniversary_volunteer_slots ADD COLUMN volunteer_hours REAL NOT NULL DEFAULT 0")
+        if "rsvp_phase" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_events)")}:
+            conn.execute("ALTER TABLE anniversary_events ADD COLUMN rsvp_phase TEXT NOT NULL DEFAULT 'public'")
+        if "parishioner_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}:
+            conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN parishioner_id INTEGER")
         for slug, title, weekly, pages, hint in DEFAULT_SECTIONS:
             if not conn.execute("SELECT 1 FROM sections WHERE slug=?", (slug,)).fetchone():
                 top = conn.execute("SELECT COALESCE(MAX(position),0)+1 m FROM sections").fetchone()["m"]
@@ -757,6 +799,21 @@ def create_app(config=None):
                 ("anniversary-2027-05-21", "2027-05-21"))):
             conn.execute("""INSERT OR IGNORE INTO anniversary_events(slug,event_date,position)
                 VALUES(?,?,?)""", (slug, event_date, position))
+        concept_seed = (
+            ("Concept 1", "Oval composition with a central banner and prominent gold 65.",
+             "Logo concept with the parish church, fisherman statue, waves, gold anchor and cross, and a banner reading Anchored in Christ above 65 Years of Faith",
+             "logo-concept-1.png"),
+            ("Concept 2", "Round emblem with the anchor and cross centered over the waves.",
+             "Round logo concept with the parish church, fisherman statue, waves, gold anchor and cross, and the words Anchored in Christ, 65 Years of Faith",
+             "logo-concept-2.png"),
+            ("Concept 3", "Round emblem with a wide cream banner and large 65 at the base.",
+             "Round logo concept with the parish church, fisherman statue, waves, gold anchor and cross, and the words Anchored in Christ above 65 Years of Faith",
+             "logo-concept-3.png"))
+        for position, (title, description, alt, image) in enumerate(concept_seed):
+            conn.execute("""INSERT OR IGNORE INTO anniversary_concepts
+                (title,description,alt,image,is_static,active,position,created)
+                VALUES(?,?,?,?,1,1,?,?)""",
+                         (title, description, alt, image, position, datetime.utcnow().isoformat(timespec="seconds")))
         if not conn.execute("SELECT 1 FROM users").fetchone():
             pw = os.environ.get("BULLETIN_ADMIN_PASSWORD") or secrets.token_urlsafe(12)
             conn.execute("INSERT INTO users(username,display_name,pw_hash,role,must_reset) VALUES(?,?,?,?,1)",
@@ -2144,11 +2201,162 @@ def create_app(config=None):
 
     @app.route("/65th-anniversary/graphics")
     def anniversary_graphics():
-        return render_template("anniversary_graphics.html")
+        conn = db()
+        concepts = conn.execute("""SELECT * FROM anniversary_concepts
+            WHERE active=1 ORDER BY position, id""").fetchall()
+        my_votes = {}
+        if g.user:
+            my_votes = {r["rank"]: r["concept_id"] for r in conn.execute(
+                "SELECT concept_id, rank FROM anniversary_votes WHERE user_id=?", (g.user["id"],))}
+        public_results = conn.execute("SELECT v FROM meta WHERE k='anniversary_results_public'").fetchone()
+        results = anniversary_vote_results(conn) if public_results and public_results["v"] == "1" else []
+        return render_template("anniversary_graphics.html", concepts=concepts, my_votes=my_votes, results=results)
 
     @app.route("/65th-anniversary/history")
     def anniversary_history():
         return render_template("anniversary_history.html")
+
+    @app.route("/65th-anniversary/teams")
+    def anniversary_teams():
+        conn = db()
+        teams = conn.execute("""SELECT * FROM anniversary_teams
+            WHERE active=1 ORDER BY position, name, id""").fetchall()
+        slots = conn.execute("""SELECT s.*, t.name AS team_name,
+            COALESCE(SUM(CASE WHEN x.status IN ('pending','approved') THEN 1 ELSE 0 END),0) AS reserved
+            FROM anniversary_volunteer_slots s JOIN anniversary_teams t ON t.id=s.team_id
+            LEFT JOIN anniversary_shift_signups x ON x.slot_id=s.id
+            WHERE s.active=1 AND t.active=1 GROUP BY s.id
+            ORDER BY s.shift_date, s.start_time, t.position, t.name, s.id""").fetchall()
+        return render_template("anniversary_teams.html", teams=teams, slots=slots)
+
+    @app.route("/65th-anniversary/teams/volunteer", methods=["POST"])
+    def anniversary_volunteer():
+        conn = db()
+        try:
+            team_id = int(request.form.get("team_id", 0))
+        except ValueError:
+            team_id = 0
+        team = conn.execute("SELECT * FROM anniversary_teams WHERE id=? AND active=1", (team_id,)).fetchone()
+        name = request.form.get("name", "").strip()[:160]
+        contact = request.form.get("contact", "").strip()[:240]
+        notes = request.form.get("notes", "").strip()[:2000]
+        errors = []
+        if not team:
+            errors.append("Choose an available team.")
+        if not name:
+            errors.append("Enter your name.")
+        if not contact:
+            errors.append("Enter an email address or phone number so the team coordinator can contact you.")
+        if errors:
+            for error in errors:
+                flash(error, "error")
+        else:
+            duplicate = conn.execute("""SELECT id FROM anniversary_team_members
+                WHERE team_id=? AND lower(contact)=lower(?) AND status IN ('pending','approved')""",
+                                     (team_id, contact)).fetchone()
+            if duplicate:
+                flash("A signup with that contact information is already on file for this team.", "error")
+            else:
+                conn.execute("""INSERT INTO anniversary_team_members
+                    (team_id,name,contact,responsibility,notes,source,status,created)
+                    VALUES(?,?,?,'',?,'volunteer','pending',?)""",
+                             (team_id, name, contact, notes,
+                              datetime.utcnow().isoformat(timespec="seconds")))
+                conn.commit()
+                flash("Thank you for volunteering. An anniversary team coordinator will review your signup.", "ok")
+        return redirect(url_for("anniversary_teams") + "#volunteer")
+
+    @app.route("/65th-anniversary/teams/calendar/signup", methods=["POST"])
+    def anniversary_shift_signup():
+        conn = db()
+        try:
+            slot_id = int(request.form.get("slot_id", 0))
+        except ValueError:
+            slot_id = 0
+        slot = conn.execute("""SELECT s.*, t.active AS team_active,
+            COALESCE(SUM(CASE WHEN x.status IN ('pending','approved') THEN 1 ELSE 0 END),0) AS reserved
+            FROM anniversary_volunteer_slots s JOIN anniversary_teams t ON t.id=s.team_id
+            LEFT JOIN anniversary_shift_signups x ON x.slot_id=s.id
+            WHERE s.id=? GROUP BY s.id""", (slot_id,)).fetchone()
+        name = request.form.get("name", "").strip()[:160]
+        contact = request.form.get("contact", "").strip()[:240]
+        notes = request.form.get("notes", "").strip()[:1000]
+        errors = []
+        if not slot or not slot["active"] or not slot["team_active"]:
+            errors.append("Choose an available volunteer date.")
+        elif slot["reserved"] >= slot["capacity"]:
+            errors.append("That volunteer time is currently full.")
+        if not name:
+            errors.append("Enter your name.")
+        if not contact:
+            errors.append("Enter an email address or phone number.")
+        if errors:
+            for error in errors:
+                flash(error, "error")
+        else:
+            duplicate = conn.execute("""SELECT id FROM anniversary_shift_signups
+                WHERE slot_id=? AND lower(contact)=lower(?) AND status IN ('pending','approved')""",
+                                     (slot_id, contact)).fetchone()
+            if duplicate:
+                flash("You are already signed up for that volunteer time.", "error")
+            else:
+                conn.execute("""INSERT INTO anniversary_shift_signups
+                    (slot_id,name,contact,notes,status,created) VALUES(?,?,?,?,?,?)""",
+                             (slot_id, name, contact, notes, "pending",
+                              datetime.utcnow().isoformat(timespec="seconds")))
+                conn.commit()
+                flash("Your calendar signup was received and is pending administrator approval.", "ok")
+        return redirect(url_for("anniversary_teams") + "#volunteer-calendar")
+
+    def anniversary_concept_url(concept):
+        if concept["is_static"]:
+            return url_for("static", filename="anniversary/" + concept["image"])
+        return url_for("anniversary_concept_image", concept_id=concept["id"])
+
+    app.jinja_env.globals["anniversary_concept_url"] = anniversary_concept_url
+
+    def anniversary_vote_results(conn):
+        return conn.execute("""SELECT c.*,
+            COUNT(v.user_id) AS vote_count,
+            COALESCE(SUM(CASE v.rank WHEN 1 THEN 3 WHEN 2 THEN 2 WHEN 3 THEN 1 ELSE 0 END),0) AS score,
+            COALESCE(SUM(CASE WHEN v.rank=1 THEN 1 ELSE 0 END),0) AS first_votes,
+            COALESCE(SUM(CASE WHEN v.rank=2 THEN 1 ELSE 0 END),0) AS second_votes,
+            COALESCE(SUM(CASE WHEN v.rank=3 THEN 1 ELSE 0 END),0) AS third_votes
+            FROM anniversary_concepts c
+            LEFT JOIN anniversary_votes v ON v.concept_id=c.id
+            WHERE c.active=1 GROUP BY c.id
+            ORDER BY score DESC, first_votes DESC, second_votes DESC, third_votes DESC, c.position, c.id""").fetchall()
+
+    @app.route("/65th-anniversary/concepts/<int:concept_id>/image")
+    def anniversary_concept_image(concept_id):
+        concept = db().execute("SELECT * FROM anniversary_concepts WHERE id=? AND is_static=0",
+                               (concept_id,)).fetchone()
+        if not concept or (not concept["active"] and (not g.user or g.user["role"] != "admin")):
+            abort(404)
+        return send_from_directory(app.config["UPLOAD_DIR"], os.path.basename(concept["image"]))
+
+    @app.route("/65th-anniversary/vote", methods=["POST"])
+    @need()
+    def anniversary_vote():
+        conn = db()
+        active = {r["id"] for r in conn.execute("SELECT id FROM anniversary_concepts WHERE active=1")}
+        try:
+            choices = [int(request.form.get(f"rank_{rank}", 0)) for rank in (1, 2, 3)]
+        except ValueError:
+            choices = []
+        if len(active) < 3:
+            flash("Voting will open when at least three concepts are available.", "error")
+        elif len(choices) != 3 or len(set(choices)) != 3 or any(choice not in active for choice in choices):
+            flash("Choose three different concepts: first, second, and third choice.", "error")
+        else:
+            conn.execute("DELETE FROM anniversary_votes WHERE user_id=?", (g.user["id"],))
+            now = datetime.utcnow().isoformat(timespec="seconds")
+            for rank, concept_id in enumerate(choices, 1):
+                conn.execute("""INSERT INTO anniversary_votes(user_id,concept_id,rank,created)
+                    VALUES(?,?,?,?)""", (g.user["id"], concept_id, rank, now))
+            conn.commit()
+            flash("Your top three choices have been saved. You can update them any time.", "ok")
+        return redirect(url_for("anniversary_graphics") + "#vote")
 
     @app.route("/65th-anniversary/events/<int:event_id>/rsvp", methods=["POST"])
     def anniversary_rsvp(event_id):
@@ -2161,21 +2369,60 @@ def create_app(config=None):
             flash("RSVPs are not open for this event.", "error")
             return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
 
+        def normalized_phone(value):
+            digits = re.sub(r"\D", "", value or "")
+            return digits[-10:] if len(digits) >= 10 else digits
+
         name = request.form.get("name", "").strip()
-        contact = request.form.get("contact", "").strip()
+        email = request.form.get("email", "").strip().lower()[:200]
+        phone = normalized_phone(request.form.get("phone", "").strip())[:20]
+        legacy_contact = request.form.get("contact", "").strip()
+        if not email and not phone and legacy_contact:
+            if "@" in legacy_contact:
+                email = legacy_contact.lower()[:200]
+            else:
+                phone = normalized_phone(legacy_contact)[:20]
+        contact = " / ".join(part for part in (email, phone) if part)
         notes = request.form.get("notes", "").strip()
         raw_count = request.form.get("party_count", "").strip()
+        phase = event["rsvp_phase"] if event["rsvp_phase"] in ("registered", "registered_guests", "public") else "public"
+        parishioner = None
         errors = []
         if len(name) < 2 or len(name) > 120:
             errors.append("Enter your name (2 to 120 characters).")
-        if len(contact) < 5 or len(contact) > 200:
-            errors.append("Enter an email address or phone number where we can reach you.")
+        if not email and len(phone) < 7:
+            errors.append("Enter a valid email address or phone number where we can reach you.")
+        elif email and ("@" not in email or len(email) < 5):
+            errors.append("Enter a valid email address.")
+        matches = []
+        if email or len(phone) >= 7:
+            conditions, values = [], []
+            if email:
+                conditions.append("email=?")
+                values.append(email)
+            if len(phone) >= 7:
+                conditions.append("phone=?")
+                values.append(phone)
+            matches = conn.execute("""SELECT * FROM anniversary_parishioners
+                WHERE active=1 AND (""" + " OR ".join(conditions) + ")", values).fetchall()
+            unique_matches = {row["id"]: row for row in matches}
+            if len(unique_matches) == 1:
+                parishioner = next(iter(unique_matches.values()))
+            elif len(unique_matches) > 1:
+                errors.append("The email and phone match different parish households. Contact the parish office for help.")
+        if phase != "public" and not parishioner:
+            errors.append("This priority RSVP period is limited to active parish households. Use an email or phone number on the parish list.")
         try:
             party_count = int(raw_count)
         except ValueError:
             party_count = 0
         if party_count < 1 or party_count > 999:
             errors.append("Enter the number attending, including you.")
+        elif phase == "registered" and parishioner and party_count > parishioner["household_size"]:
+            errors.append(f"During household priority registration, this RSVP is limited to {parishioner['household_size']} registered family member(s).")
+        if parishioner and conn.execute("""SELECT 1 FROM anniversary_rsvps
+                WHERE event_id=? AND parishioner_id=?""", (event_id, parishioner["id"])).fetchone():
+            errors.append("This parish household already has an RSVP for this event. Contact the parish office to make a change.")
         if len(notes) > 2000:
             errors.append("Notes must be 2,000 characters or fewer.")
         if errors:
@@ -2184,8 +2431,10 @@ def create_app(config=None):
             return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
 
         conn.execute("""INSERT INTO anniversary_rsvps
-            (event_id,name,contact,party_count,notes,created) VALUES(?,?,?,?,?,?)""",
-                     (event_id, name, contact, party_count, notes, datetime.utcnow().isoformat(timespec="seconds")))
+            (event_id,name,contact,party_count,notes,created,parishioner_id) VALUES(?,?,?,?,?,?,?)""",
+                     (event_id, name, contact, party_count, notes,
+                      datetime.utcnow().isoformat(timespec="seconds"),
+                      parishioner["id"] if parishioner else None))
         conn.commit()
         flash("Thank you. Your RSVP has been received.", "ok")
         return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
@@ -5668,12 +5917,45 @@ def create_app(config=None):
         return render_template("style_guide.html", font_styles=all_fonts())
 
     # ---------- admin ----------
+    def save_anniversary_concept(f):
+        from PIL import Image, ImageOps
+        ext = f.filename.rsplit(".", 1)[-1].lower() if f and f.filename and "." in f.filename else ""
+        if ext not in IMAGE_EXT:
+            return None
+        name = f"anniversary_concept_{uuid.uuid4().hex}"
+        try:
+            im = ImageOps.exif_transpose(Image.open(f.stream))
+            im.load()
+            if getattr(im, "is_animated", False):
+                im.seek(0)
+            im.thumbnail((1600, 1600))
+            transparent = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+            if transparent:
+                name += ".png"
+                if im.mode not in ("RGBA", "LA"):
+                    im = im.convert("RGBA")
+                im.save(os.path.join(app.config["UPLOAD_DIR"], name), optimize=True)
+            else:
+                name += ".jpg"
+                if im.mode not in ("RGB", "L"):
+                    im = im.convert("RGB")
+                im.save(os.path.join(app.config["UPLOAD_DIR"], name), quality=88, optimize=True)
+            return name
+        except Exception:
+            return None
+
     @app.route("/admin/anniversary", methods=["GET", "POST"])
     @need("admin", "editor")
     def anniversary_admin():
         conn = db()
         if request.method == "POST":
             action = request.form.get("action")
+            admin_actions = ("add_concept", "save_concept", "results_visibility", "add_team",
+                             "save_team", "add_team_member", "save_team_member", "delete_team_member",
+                             "add_volunteer_slot", "save_volunteer_slot", "save_shift_signup",
+                             "delete_shift_signup", "import_parishioners", "save_parishioner")
+            if action in admin_actions and g.user["role"] != "admin":
+                abort(403)
             if action in ("add_event", "save_event"):
                 event_date = request.form.get("event_date", "").strip()
                 try:
@@ -5683,6 +5965,9 @@ def create_app(config=None):
                     return redirect(url_for("anniversary_admin"))
                 title = request.form.get("title", "").strip()
                 summary = request.form.get("summary", "").strip()
+                rsvp_phase = request.form.get("rsvp_phase", "public")
+                if rsvp_phase not in ("registered", "registered_guests", "public"):
+                    rsvp_phase = "public"
                 if len(title) > 160 or len(summary) > 2000:
                     flash("Event titles must be 160 characters or fewer and details 2,000 characters or fewer.", "error")
                     return redirect(url_for("anniversary_admin"))
@@ -5690,27 +5975,300 @@ def create_app(config=None):
                     slug = "anniversary-" + event_date + "-" + secrets.token_hex(4)
                     position = conn.execute("SELECT COALESCE(MAX(position),-1)+1 FROM anniversary_events").fetchone()[0]
                     conn.execute("""INSERT INTO anniversary_events
-                        (slug,title,event_date,summary,rsvp_open,published,position)
-                        VALUES(?,?,?,?,?,?,?)""",
+                        (slug,title,event_date,summary,rsvp_open,published,position,rsvp_phase)
+                        VALUES(?,?,?,?,?,?,?,?)""",
                                  (slug, title, event_date, summary,
                                   1 if request.form.get("rsvp_open") else 0,
-                                  1 if request.form.get("published") else 0, position))
+                                  1 if request.form.get("published") else 0, position, rsvp_phase))
                 else:
                     event_id = int(request.form.get("event_id", 0))
                     if not conn.execute("SELECT 1 FROM anniversary_events WHERE id=?", (event_id,)).fetchone():
                         abort(404)
                     conn.execute("""UPDATE anniversary_events
-                        SET title=?, event_date=?, summary=?, rsvp_open=?, published=?
+                        SET title=?, event_date=?, summary=?, rsvp_open=?, published=?, rsvp_phase=?
                         WHERE id=?""",
                                  (title, event_date, summary,
                                   1 if request.form.get("rsvp_open") else 0,
-                                  1 if request.form.get("published") else 0, event_id))
+                                  1 if request.form.get("published") else 0, rsvp_phase, event_id))
                 conn.commit()
                 flash("Anniversary event saved.", "ok")
             elif action == "delete_rsvp":
                 conn.execute("DELETE FROM anniversary_rsvps WHERE id=?", (int(request.form.get("rsvp_id", 0)),))
                 conn.commit()
                 flash("RSVP deleted.", "ok")
+            elif action == "add_concept":
+                f = request.files.get("concept_image")
+                title = request.form.get("title", "").strip()[:120]
+                description = request.form.get("description", "").strip()[:1000]
+                alt = request.form.get("alt", "").strip()[:500]
+                if not title or not alt:
+                    flash("Enter a concept name and meaningful alternative text.", "error")
+                elif not f or not f.filename:
+                    flash("Choose an image to upload.", "error")
+                else:
+                    image = save_anniversary_concept(f)
+                    if not image:
+                        flash("That image could not be read. Use JPG, PNG, GIF, or WebP.", "error")
+                    else:
+                        position = conn.execute("SELECT COALESCE(MAX(position),-1)+1 FROM anniversary_concepts").fetchone()[0]
+                        conn.execute("""INSERT INTO anniversary_concepts
+                            (title,description,alt,image,is_static,active,position,created)
+                            VALUES(?,?,?,?,0,1,?,?)""",
+                                     (title, description, alt, image, position,
+                                      datetime.utcnow().isoformat(timespec="seconds")))
+                        conn.commit()
+                        flash("Anniversary concept added and opened for voting.", "ok")
+            elif action == "save_concept":
+                concept_id = int(request.form.get("concept_id", 0))
+                concept = conn.execute("SELECT * FROM anniversary_concepts WHERE id=?", (concept_id,)).fetchone()
+                if not concept:
+                    abort(404)
+                title = request.form.get("title", "").strip()[:120]
+                alt = request.form.get("alt", "").strip()[:500]
+                if not title or not alt:
+                    flash("Each concept needs a name and meaningful alternative text.", "error")
+                else:
+                    try:
+                        position = int(request.form.get("position", concept["position"]))
+                    except ValueError:
+                        position = concept["position"]
+                    conn.execute("""UPDATE anniversary_concepts
+                        SET title=?, description=?, alt=?, active=?, position=? WHERE id=?""",
+                                 (title, request.form.get("description", "").strip()[:1000], alt,
+                                  1 if request.form.get("active") else 0, position, concept_id))
+                    conn.commit()
+                    flash("Anniversary concept saved.", "ok")
+            elif action == "results_visibility":
+                visible = "1" if request.form.get("public") else "0"
+                conn.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('anniversary_results_public',?)", (visible,))
+                conn.commit()
+                flash("Voting results are now public." if visible == "1" else "Voting results are private to administrators.", "ok")
+            elif action == "add_team":
+                name = request.form.get("name", "").strip()[:160]
+                description = request.form.get("description", "").strip()[:2000]
+                if not name:
+                    flash("Enter a team name.", "error")
+                else:
+                    position = conn.execute("SELECT COALESCE(MAX(position),-1)+1 FROM anniversary_teams").fetchone()[0]
+                    conn.execute("""INSERT INTO anniversary_teams(name,description,active,position,created)
+                        VALUES(?,?,1,?,?)""",
+                                 (name, description, position,
+                                  datetime.utcnow().isoformat(timespec="seconds")))
+                    conn.commit()
+                    flash("Anniversary team added.", "ok")
+            elif action == "save_team":
+                team_id = int(request.form.get("team_id", 0))
+                team = conn.execute("SELECT * FROM anniversary_teams WHERE id=?", (team_id,)).fetchone()
+                if not team:
+                    abort(404)
+                name = request.form.get("name", "").strip()[:160]
+                if not name:
+                    flash("Enter a team name.", "error")
+                else:
+                    try:
+                        position = int(request.form.get("position", team["position"]))
+                    except ValueError:
+                        position = team["position"]
+                    conn.execute("""UPDATE anniversary_teams
+                        SET name=?, description=?, active=?, position=? WHERE id=?""",
+                                 (name, request.form.get("description", "").strip()[:2000],
+                                  1 if request.form.get("active") else 0, position, team_id))
+                    conn.commit()
+                    flash("Anniversary team saved.", "ok")
+            elif action == "add_team_member":
+                try:
+                    team_id = int(request.form.get("team_id", 0))
+                except ValueError:
+                    team_id = 0
+                team = conn.execute("SELECT id FROM anniversary_teams WHERE id=?", (team_id,)).fetchone()
+                name = request.form.get("name", "").strip()[:160]
+                contact = request.form.get("contact", "").strip()[:240]
+                if not team or not name:
+                    flash("Choose a team and enter the member's name.", "error")
+                else:
+                    conn.execute("""INSERT INTO anniversary_team_members
+                        (team_id,name,contact,responsibility,notes,source,status,created)
+                        VALUES(?,?,?,?,?,'assigned','approved',?)""",
+                                 (team_id, name, contact,
+                                  request.form.get("responsibility", "").strip()[:240],
+                                  request.form.get("notes", "").strip()[:2000],
+                                  datetime.utcnow().isoformat(timespec="seconds")))
+                    conn.commit()
+                    flash("Team member assigned.", "ok")
+            elif action == "save_team_member":
+                member_id = int(request.form.get("member_id", 0))
+                member = conn.execute("SELECT * FROM anniversary_team_members WHERE id=?", (member_id,)).fetchone()
+                if not member:
+                    abort(404)
+                try:
+                    team_id = int(request.form.get("team_id", 0))
+                except ValueError:
+                    team_id = 0
+                team = conn.execute("SELECT id FROM anniversary_teams WHERE id=?", (team_id,)).fetchone()
+                name = request.form.get("name", "").strip()[:160]
+                status = request.form.get("status", "pending")
+                if status not in ("pending", "approved", "declined"):
+                    status = "pending"
+                if not team or not name:
+                    flash("Choose a team and enter the member's name.", "error")
+                else:
+                    conn.execute("""UPDATE anniversary_team_members
+                        SET team_id=?, name=?, contact=?, responsibility=?, notes=?, status=? WHERE id=?""",
+                                 (team_id, name, request.form.get("contact", "").strip()[:240],
+                                  request.form.get("responsibility", "").strip()[:240],
+                                  request.form.get("notes", "").strip()[:2000], status, member_id))
+                    conn.commit()
+                    flash("Team member saved.", "ok")
+            elif action == "delete_team_member":
+                conn.execute("DELETE FROM anniversary_team_members WHERE id=?",
+                             (int(request.form.get("member_id", 0)),))
+                conn.commit()
+                flash("Team member removed.", "ok")
+            elif action in ("add_volunteer_slot", "save_volunteer_slot"):
+                slot_id = int(request.form.get("slot_id", 0))
+                try:
+                    team_id = int(request.form.get("team_id", 0))
+                    capacity = int(request.form.get("capacity", 1))
+                    volunteer_hours = float(request.form.get("volunteer_hours", 0))
+                except ValueError:
+                    team_id, capacity, volunteer_hours = 0, 0, -1
+                team = conn.execute("SELECT id FROM anniversary_teams WHERE id=?", (team_id,)).fetchone()
+                shift_date = request.form.get("shift_date", "").strip()
+                start_time = request.form.get("start_time", "").strip()[:5]
+                end_time = request.form.get("end_time", "").strip()[:5]
+                title = request.form.get("title", "").strip()[:160]
+                description = request.form.get("description", "").strip()[:2000]
+                if not team or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", shift_date) or not title:
+                    flash("Choose a team and enter the project's date and name.", "error")
+                elif capacity < 1 or capacity > 999:
+                    flash("Volunteer capacity must be between 1 and 999.", "error")
+                elif volunteer_hours < 0 or volunteer_hours > 24:
+                    flash("Volunteer hours must be between 0 and 24.", "error")
+                elif action == "add_volunteer_slot":
+                    conn.execute("""INSERT INTO anniversary_volunteer_slots
+                        (team_id,shift_date,start_time,end_time,title,description,volunteer_hours,capacity,active,created)
+                        VALUES(?,?,?,?,?,?,?,?,1,?)""",
+                                 (team_id, shift_date, start_time, end_time, title, description,
+                                  volunteer_hours, capacity, datetime.utcnow().isoformat(timespec="seconds")))
+                    conn.commit()
+                    flash("Volunteer calendar project added.", "ok")
+                else:
+                    if not conn.execute("SELECT id FROM anniversary_volunteer_slots WHERE id=?", (slot_id,)).fetchone():
+                        abort(404)
+                    conn.execute("""UPDATE anniversary_volunteer_slots SET team_id=?, shift_date=?,
+                        start_time=?, end_time=?, title=?, description=?, volunteer_hours=?,
+                        capacity=?, active=? WHERE id=?""",
+                                 (team_id, shift_date, start_time, end_time, title, description,
+                                  volunteer_hours, capacity, 1 if request.form.get("active") else 0, slot_id))
+                    conn.commit()
+                    flash("Volunteer calendar project saved.", "ok")
+            elif action == "save_shift_signup":
+                signup_id = int(request.form.get("signup_id", 0))
+                status = request.form.get("status", "pending")
+                if status not in ("pending", "approved", "declined"):
+                    status = "pending"
+                if not conn.execute("SELECT id FROM anniversary_shift_signups WHERE id=?", (signup_id,)).fetchone():
+                    abort(404)
+                conn.execute("UPDATE anniversary_shift_signups SET status=? WHERE id=?", (status, signup_id))
+                conn.commit()
+                flash("Calendar signup saved.", "ok")
+            elif action == "delete_shift_signup":
+                conn.execute("DELETE FROM anniversary_shift_signups WHERE id=?",
+                             (int(request.form.get("signup_id", 0)),))
+                conn.commit()
+                flash("Calendar signup removed.", "ok")
+            elif action == "import_parishioners":
+                upload = request.files.get("parishioner_csv")
+                if not upload or not upload.filename:
+                    flash("Choose a CSV file to upload.", "error")
+                else:
+                    try:
+                        text = upload.stream.read().decode("utf-8-sig")
+                        reader = csv.DictReader(io.StringIO(text))
+                        normalized_headers = {
+                            (header or "").strip().lower().replace(" ", "_"): header
+                            for header in (reader.fieldnames or [])
+                        }
+                        def cell(row, *names):
+                            for name in names:
+                                source = normalized_headers.get(name)
+                                if source and row.get(source):
+                                    return row[source].strip()
+                            return ""
+                        parsed, skipped = [], 0
+                        for row in reader:
+                            household_name = cell(row, "household_name", "family_name", "name", "household")[:160]
+                            email = cell(row, "email", "email_address").lower()[:200]
+                            digits = re.sub(r"\D", "", cell(row, "phone", "phone_number", "telephone"))
+                            phone = (digits[-10:] if len(digits) >= 10 else digits)[:20]
+                            try:
+                                household_size = int(cell(row, "household_size", "family_size", "registered_members") or "1")
+                            except ValueError:
+                                household_size = 0
+                            notes = cell(row, "notes")[:1000]
+                            if not household_name or (not email and len(phone) < 7) or household_size < 1 or household_size > 50:
+                                skipped += 1
+                                continue
+                            parsed.append((household_name, email, phone, household_size, notes))
+                        if not parsed:
+                            flash("No valid parish households were found. Include household_name, email or phone, and household_size columns.", "error")
+                        else:
+                            if request.form.get("replace"):
+                                conn.execute("UPDATE anniversary_parishioners SET active=0")
+                            now = datetime.utcnow().isoformat(timespec="seconds")
+                            added = updated = 0
+                            for household_name, email, phone, household_size, notes in parsed:
+                                conditions, values = [], []
+                                if email:
+                                    conditions.append("email=?")
+                                    values.append(email)
+                                if phone:
+                                    conditions.append("phone=?")
+                                    values.append(phone)
+                                existing = conn.execute("""SELECT id FROM anniversary_parishioners WHERE """ +
+                                                        " OR ".join(conditions) + " ORDER BY active DESC, id LIMIT 1",
+                                                        values).fetchone()
+                                if existing:
+                                    conn.execute("""UPDATE anniversary_parishioners SET household_name=?, email=?,
+                                        phone=?, household_size=?, notes=?, active=1 WHERE id=?""",
+                                                 (household_name, email, phone, household_size, notes, existing["id"]))
+                                    updated += 1
+                                else:
+                                    conn.execute("""INSERT INTO anniversary_parishioners
+                                        (household_name,email,phone,household_size,active,notes,created)
+                                        VALUES(?,?,?,?,1,?,?)""",
+                                                 (household_name, email, phone, household_size, notes, now))
+                                    added += 1
+                            conn.commit()
+                            message = f"Parishioner list imported: {added} added, {updated} updated"
+                            if skipped:
+                                message += f", {skipped} invalid row(s) skipped"
+                            flash(message + ".", "ok")
+                    except (UnicodeDecodeError, csv.Error):
+                        flash("The parishioner file is not a readable UTF-8 CSV.", "error")
+            elif action == "save_parishioner":
+                parishioner_id = int(request.form.get("parishioner_id", 0))
+                row = conn.execute("SELECT id FROM anniversary_parishioners WHERE id=?", (parishioner_id,)).fetchone()
+                if not row:
+                    abort(404)
+                try:
+                    household_size = int(request.form.get("household_size", 1))
+                except ValueError:
+                    household_size = 0
+                household_name = request.form.get("household_name", "").strip()[:160]
+                email = request.form.get("email", "").strip().lower()[:200]
+                digits = re.sub(r"\D", "", request.form.get("phone", ""))
+                phone = (digits[-10:] if len(digits) >= 10 else digits)[:20]
+                if not household_name or (not email and len(phone) < 7) or household_size < 1 or household_size > 50:
+                    flash("Each active household needs a name, an email or phone, and 1 to 50 registered members.", "error")
+                else:
+                    conn.execute("""UPDATE anniversary_parishioners SET household_name=?, email=?, phone=?,
+                        household_size=?, active=?, notes=? WHERE id=?""",
+                                 (household_name, email, phone, household_size,
+                                  1 if request.form.get("active") else 0,
+                                  request.form.get("notes", "").strip()[:1000], parishioner_id))
+                    conn.commit()
+                    flash("Parish household saved.", "ok")
             else:
                 abort(400)
             return redirect(url_for("anniversary_admin"))
@@ -5722,7 +6280,42 @@ def create_app(config=None):
         rsvps = conn.execute("""SELECT r.*, e.event_date, e.title AS event_title
             FROM anniversary_rsvps r JOIN anniversary_events e ON e.id=r.event_id
             ORDER BY e.event_date, r.created DESC, r.id DESC""").fetchall()
-        return render_template("anniversary_admin.html", events=events, rsvps=rsvps)
+        concepts = results = teams = team_members = volunteer_slots = shift_signups = parishioners = []
+        results_public = False
+        ballot_count = 0
+        if g.user["role"] == "admin":
+            concepts = conn.execute("SELECT * FROM anniversary_concepts ORDER BY position, id").fetchall()
+            results = anniversary_vote_results(conn)
+            ballot_count = conn.execute("SELECT COUNT(DISTINCT user_id) FROM anniversary_votes").fetchone()[0]
+            row = conn.execute("SELECT v FROM meta WHERE k='anniversary_results_public'").fetchone()
+            results_public = bool(row and row["v"] == "1")
+            teams = conn.execute("""SELECT t.*,
+                COALESCE(SUM(CASE WHEN m.status='approved' THEN 1 ELSE 0 END),0) AS member_count,
+                COALESCE(SUM(CASE WHEN m.status='pending' THEN 1 ELSE 0 END),0) AS pending_count
+                FROM anniversary_teams t LEFT JOIN anniversary_team_members m ON m.team_id=t.id
+                GROUP BY t.id ORDER BY t.position, t.name, t.id""").fetchall()
+            team_members = conn.execute("""SELECT m.*, t.name AS team_name
+                FROM anniversary_team_members m JOIN anniversary_teams t ON t.id=m.team_id
+                ORDER BY CASE m.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+                t.position, t.name, m.name, m.id""").fetchall()
+            volunteer_slots = conn.execute("""SELECT s.*, t.name AS team_name,
+                COALESCE(SUM(CASE WHEN x.status IN ('pending','approved') THEN 1 ELSE 0 END),0) AS reserved
+                FROM anniversary_volunteer_slots s JOIN anniversary_teams t ON t.id=s.team_id
+                LEFT JOIN anniversary_shift_signups x ON x.slot_id=s.id
+                GROUP BY s.id ORDER BY s.shift_date, s.start_time, t.position, t.name, s.id""").fetchall()
+            shift_signups = conn.execute("""SELECT x.*, s.title AS project_title, s.shift_date,
+                s.start_time, t.name AS team_name
+                FROM anniversary_shift_signups x JOIN anniversary_volunteer_slots s ON s.id=x.slot_id
+                JOIN anniversary_teams t ON t.id=s.team_id
+                ORDER BY CASE x.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+                s.shift_date, s.start_time, x.name, x.id""").fetchall()
+            parishioners = conn.execute("""SELECT p.*,
+                (SELECT COUNT(*) FROM anniversary_rsvps r WHERE r.parishioner_id=p.id) AS rsvp_count
+                FROM anniversary_parishioners p ORDER BY p.active DESC, p.household_name, p.id""").fetchall()
+        return render_template("anniversary_admin.html", events=events, rsvps=rsvps, concepts=concepts,
+                               results=results, results_public=results_public, ballot_count=ballot_count,
+                               teams=teams, team_members=team_members, volunteer_slots=volunteer_slots,
+                               shift_signups=shift_signups, parishioners=parishioners)
 
     @app.route("/admin/users", methods=["GET", "POST"])
     @need("admin", "editor")

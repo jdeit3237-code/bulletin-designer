@@ -4,25 +4,59 @@
   <header class="anniversary-page-title">
     <p class="eyebrow">Creative direction</p>
     <h1>Graphics &amp; Logo Concepts</h1>
-    <p>These three supplied images are concepts for comparison, not a final selected anniversary logo. Future graphics can be added here as the visual identity develops.</p>
+    <p>Compare the submitted concepts below. A final anniversary logo has not been selected unless a published result appears on this page.</p>
   </header>
+
   <div class="concept-grid">
+    {% for concept in concepts %}
     <figure>
-      <img src="{{ url_for('static', filename='anniversary/logo-concept-1.png') }}" alt="Logo concept with the parish church, fisherman statue, waves, gold anchor and cross, and a banner reading Anchored in Christ above 65 Years of Faith">
-      <figcaption><strong>Concept 1</strong><span>Oval composition with a central banner and prominent gold 65.</span></figcaption>
+      <img src="{{ anniversary_concept_url(concept) }}" alt="{{ concept.alt }}" loading="lazy">
+      <figcaption><strong>{{ concept.title }}</strong><span>{{ concept.description or 'Anniversary design concept.' }}</span></figcaption>
     </figure>
-    <figure>
-      <img src="{{ url_for('static', filename='anniversary/logo-concept-2.png') }}" alt="Round logo concept with the parish church, fisherman statue, waves, gold anchor and cross, and the words Anchored in Christ, 65 Years of Faith">
-      <figcaption><strong>Concept 2</strong><span>Round emblem with the anchor and cross centered over the waves.</span></figcaption>
-    </figure>
-    <figure>
-      <img src="{{ url_for('static', filename='anniversary/logo-concept-3.png') }}" alt="Round logo concept with the parish church, fisherman statue, waves, gold anchor and cross, and the words Anchored in Christ above 65 Years of Faith">
-      <figcaption><strong>Concept 3</strong><span>Round emblem with a wide cream banner and large 65 at the base.</span></figcaption>
-    </figure>
+    {% else %}
+    <p>No anniversary concepts have been published yet.</p>
+    {% endfor %}
   </div>
+
+  {% if results and results[0].vote_count %}
+  <section class="anniversary-vote-result" aria-labelledby="published-result">
+    <p class="eyebrow">Approved result</p>
+    <h2 id="published-result">{{ results[0].title }}</h2>
+    <p>The anniversary voting result has been reviewed and published by an administrator.</p>
+  </section>
+  {% endif %}
+
+  <section class="anniversary-vote" id="vote" aria-labelledby="vote-heading">
+    <p class="eyebrow">Approved-user ballot</p>
+    <h2 id="vote-heading">Choose your top three favorites</h2>
+    {% if g.user %}
+      {% if concepts|length >= 3 %}
+      <p>Rank three different concepts. Your choices remain private, and only administrators can see results until an administrator publishes the final result.</p>
+      <form method="post" action="{{ url_for('anniversary_vote') }}" class="anniversary-ballot">
+        <input type="hidden" name="csrf" value="{{ csrf() }}">
+        {% for rank, label in ((1, 'First choice'), (2, 'Second choice'), (3, 'Third choice')) %}
+        <label for="rank-{{ rank }}">{{ label }}</label>
+        <select id="rank-{{ rank }}" name="rank_{{ rank }}" required>
+          <option value="">Select a concept</option>
+          {% for concept in concepts %}
+          <option value="{{ concept.id }}" {{ 'selected' if my_votes.get(rank) == concept.id }}>{{ concept.title }}</option>
+          {% endfor %}
+        </select>
+        {% endfor %}
+        <button class="btn anniversary-jump">Save my top three</button>
+      </form>
+      {% else %}
+      <p>Voting will open when at least three concepts are available.</p>
+      {% endif %}
+    {% else %}
+    <p>Voting is available to approved users with an active Bulletin Designer account.</p>
+    <p><a class="btn anniversary-jump" href="{{ url_for('login') }}">Sign in to vote</a></p>
+    {% endif %}
+  </section>
+
   <section class="upload-ready-placeholder">
     <h2>Future anniversary graphics</h2>
-    <p>Approved banners, invitations, social graphics, and the final logo can be organized here when they are ready.</p>
+    <p>Administrators can add more logo concepts from the Anniversary events and RSVPs administration page. Approved banners, invitations, social graphics, and the final logo can also be organized here as they are ready.</p>
   </section>
 </div>
 {% endblock %}

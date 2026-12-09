@@ -149,6 +149,202 @@ def test_anniversary_admin_can_revise_and_add_events(app):
     assert app.test_client().get("/65th-anniversary/rsvp").text.count("<form") == 3
 
 
+def test_anniversary_admin_can_upload_and_manage_concepts(app):
+    admin = setup_admin(app)
+    added = admin.post("/admin/anniversary", data={
+        "action": "add_concept", "title": "Concept 4", "description": "A fourth direction.",
+        "alt": "Blue and gold anniversary logo with an anchor",
+        "concept_image": (_card(900, 600, "navy"), "concept.png"),
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "Anniversary concept added" in added.text
+    graphics = app.test_client().get("/65th-anniversary/graphics")
+    assert "Concept 4" in graphics.text
+    image_path = re.search(r'src="(/65th-anniversary/concepts/\d+/image)"', graphics.text).group(1)
+    assert app.test_client().get(image_path).status_code == 200
+
+    editor = register_user(app, admin, "anniversary-editor@example.org", "editor")
+    denied = editor.post("/admin/anniversary", data={
+        "action": "add_concept", "title": "Not allowed", "alt": "Not allowed",
+        "concept_image": (_card(20, 20, "red"), "no.png"),
+        "csrf": tok(editor, "/admin/anniversary"),
+    }, content_type="multipart/form-data")
+    assert denied.status_code == 403
+
+
+def test_anniversary_ranked_voting_is_private_until_admin_publishes(app):
+    admin = setup_admin(app)
+    first = register_user(app, admin, "voter-one@example.org", "viewer")
+    second = register_user(app, admin, "voter-two@example.org", "viewer")
+
+    duplicate = first.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "1", "rank_3": "2",
+        "csrf": tok(first, "/65th-anniversary/graphics"),
+    }, follow_redirects=True)
+    assert "Choose three different concepts" in duplicate.text
+
+    for client, choices in ((first, ("1", "2", "3")), (second, ("2", "1", "3"))):
+        saved = client.post("/65th-anniversary/vote", data={
+            "rank_1": choices[0], "rank_2": choices[1], "rank_3": choices[2],
+            "csrf": tok(client, "/65th-anniversary/graphics"),
+        }, follow_redirects=True)
+        assert "Your top three choices have been saved" in saved.text
+
+    first.post("/65th-anniversary/vote", data={
+        "rank_1": "2", "rank_2": "3", "rank_3": "1",
+        "csrf": tok(first, "/65th-anniversary/graphics"),
+    })
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("SELECT COUNT(*) FROM anniversary_votes").fetchone()[0] == 6
+    assert conn.execute("""SELECT concept_id FROM anniversary_votes
+        JOIN users ON users.id=anniversary_votes.user_id
+        WHERE users.username='voter-one@example.org' AND rank=1""").fetchone()[0] == 2
+    conn.close()
+
+    public = app.test_client().get("/65th-anniversary/graphics").text
+    assert "Approved result" not in public
+    review = admin.get("/admin/anniversary").text
+    assert "Current private ranking" in review
+    assert "2 completed ballots" in review
+    assert re.search(r"<td><strong>6</strong></td><td>2</td>", review)
+
+    published = admin.post("/admin/anniversary", data={
+        "action": "results_visibility", "public": "1",
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, follow_redirects=True)
+    assert "Voting results are now public" in published.text
+    public = app.test_client().get("/65th-anniversary/graphics").text
+    assert "Approved result" in public
+    assert "Concept 2" in public
+
+
+def test_anniversary_teams_support_assignments_and_private_volunteer_review(app):
+    admin = setup_admin(app)
+    for name in ("Hospitality", "History"):
+        saved = admin.post("/admin/anniversary", data={
+            "action": "add_team", "name": name, "description": f"{name} team details",
+            "csrf": tok(admin, "/admin/anniversary"),
+        }, follow_redirects=True)
+        assert "Anniversary team added" in saved.text
+
+    assigned = admin.post("/admin/anniversary", data={
+        "action": "add_team_member", "team_id": "1", "name": "Assigned Member",
+        "contact": "assigned@example.org", "responsibility": "Coordinator", "notes": "",
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, follow_redirects=True)
+    assert "Team member assigned" in assigned.text
+
+    public = app.test_client()
+    teams_page = public.get("/65th-anniversary/teams")
+    assert teams_page.status_code == 200
+    assert "Hospitality team details" in teams_page.text and "History team details" in teams_page.text
+    assert "Assigned Member" not in teams_page.text and "assigned@example.org" not in teams_page.text
+
+    volunteered = public.post("/65th-anniversary/teams/volunteer", data={
+        "team_id": "2", "name": "Public Volunteer", "contact": "volunteer@example.org",
+        "notes": "Available on weekends", "csrf": tok(public, "/65th-anniversary/teams"),
+    }, follow_redirects=True)
+    assert "Thank you for volunteering" in volunteered.text
+    assert "Public Volunteer" not in volunteered.text and "volunteer@example.org" not in volunteered.text
+
+    review = admin.get("/admin/anniversary").text
+    assert "Public Volunteer" in review and "volunteer@example.org" in review
+    assert "Pending review" in review and "Assigned Member" in review and "Coordinator" in review
+
+
+def test_anniversary_volunteer_calendar_shows_projects_hours_and_capacity(app):
+    admin = setup_admin(app)
+    admin.post("/admin/anniversary", data={
+        "action": "add_team", "name": "Setup Team", "description": "Prepare anniversary spaces.",
+        "csrf": tok(admin, "/admin/anniversary"),
+    })
+    added = admin.post("/admin/anniversary", data={
+        "action": "add_volunteer_slot", "team_id": "1", "title": "Hall setup",
+        "shift_date": "2027-01-10", "start_time": "09:00", "end_time": "12:00",
+        "volunteer_hours": "3", "capacity": "1", "description": "Arrange tables and displays.",
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, follow_redirects=True)
+    assert "Volunteer calendar project added" in added.text
+
+    public = app.test_client()
+    calendar = public.get("/65th-anniversary/teams")
+    assert "Sunday, January 10, 2027" in calendar.text
+    assert "Hall setup" in calendar.text and "3.0 volunteer hours" in calendar.text
+    assert "1 of 1 opening" in calendar.text
+
+    signed_up = public.post("/65th-anniversary/teams/calendar/signup", data={
+        "slot_id": "1", "name": "Calendar Volunteer", "contact": "calendar@example.org",
+        "notes": "Can bring supplies", "csrf": tok(public, "/65th-anniversary/teams"),
+    }, follow_redirects=True)
+    assert "pending administrator approval" in signed_up.text
+    assert "This volunteer time is currently full" in signed_up.text
+    assert "Calendar Volunteer" not in signed_up.text and "calendar@example.org" not in signed_up.text
+
+    review = admin.get("/admin/anniversary").text
+    assert "Calendar Volunteer" in review and "calendar@example.org" in review
+    assert "Can bring supplies" in review and "Hall setup" in review
+
+
+def test_anniversary_priority_rsvp_matches_imported_active_households(app):
+    admin = setup_admin(app)
+    csv_data = (
+        "household_name,email,phone,household_size,notes\n"
+        "Rivera Family,rivera@example.org,(555) 111-2222,3,Active household\n"
+        "Chen Family,chen@example.org,555-333-4444,2,\n"
+    ).encode()
+    imported = admin.post("/admin/anniversary", data={
+        "action": "import_parishioners", "replace": "1",
+        "parishioner_csv": (io.BytesIO(csv_data), "parishioners.csv"),
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "2 added" in imported.text
+    assert "Rivera Family" in imported.text and "5551112222" in imported.text
+
+    admin.post("/admin/anniversary", data={
+        "action": "save_event", "event_id": "1", "event_date": "2027-01-12",
+        "title": "", "summary": "", "rsvp_open": "1", "published": "1",
+        "rsvp_phase": "registered", "csrf": tok(admin, "/admin/anniversary"),
+    })
+    public = app.test_client()
+    page = public.get("/65th-anniversary/rsvp")
+    assert "registered active parish households only" in page.text
+
+    denied = public.post("/65th-anniversary/events/1/rsvp", data={
+        "name": "Unknown Guest", "email": "unknown@example.org", "phone": "",
+        "party_count": "1", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "limited to active parish households" in denied.text
+
+    too_many = public.post("/65th-anniversary/events/1/rsvp", data={
+        "name": "Rivera Family", "email": "rivera@example.org", "phone": "",
+        "party_count": "4", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "limited to 3 registered family member(s)" in too_many.text
+
+    accepted = public.post("/65th-anniversary/events/1/rsvp", data={
+        "name": "Rivera Family", "email": "", "phone": "555-111-2222",
+        "party_count": "3", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Your RSVP has been received" in accepted.text
+    duplicate = public.post("/65th-anniversary/events/1/rsvp", data={
+        "name": "Rivera Family", "email": "rivera@example.org", "phone": "",
+        "party_count": "3", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "already has an RSVP" in duplicate.text
+
+    admin.post("/admin/anniversary", data={
+        "action": "save_event", "event_id": "2", "event_date": "2027-05-21",
+        "title": "", "summary": "", "rsvp_open": "1", "published": "1",
+        "rsvp_phase": "registered_guests", "csrf": tok(admin, "/admin/anniversary"),
+    })
+    guests = public.post("/65th-anniversary/events/2/rsvp", data={
+        "name": "Rivera Family and Guests", "email": "rivera@example.org", "phone": "",
+        "party_count": "8", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Your RSVP has been received" in guests.text
+
+
 def create_bulletin(c, day="2026-10-25"):
     c.post("/bulletins/new", data={"sunday": day, "csrf": tok(c)})
 
