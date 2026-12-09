@@ -7,8 +7,9 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 {% if font_css %}<style>{{ font_css }}</style>{% endif %}
 </head>
-<body{% if b is defined and b and b.sunday %} class="{{ theme_classes(b) }}"{% endif %}>
+<body{% block body_attrs %}{% if b is defined and b and b.sunday %} class="{{ theme_classes(b) }}"{% endif %}{% endblock %}>
 <a class="skip" href="#main">Skip to main content</a>
+{% block site_header %}
 <header class="site" role="banner">
   <nav aria-label="Main">
     <a class="brand" href="{{ url_for('dashboard') if g.user else url_for('anniversary') }}"><img src="{{ url_for('static', filename='logo-white.png') }}" alt="St. Peter the Fisherman Catholic Parish"></a>
@@ -38,6 +39,7 @@
     {% endif %}
   </nav>
 </header>
+{% endblock %}
 <main id="main" tabindex="-1">
 {% with msgs = get_flashed_messages(with_categories=true) %}{% for c, m in msgs %}
   <p class="flash noprint {{ c }}" role="{{ 'alert' if c == 'error' else 'status' }}">{{ m }}</p>{% endfor %}{% endwith %}

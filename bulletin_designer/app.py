@@ -58,7 +58,8 @@ ROLE_HELP = {
     "choir": "Choir Director: sees only Choir music (find and download songs); no bulletins, slides or other menus.",
     "viewer": "Read-only access to drafts and published bulletins.",
 }
-PUBLIC_PAGES = {"anniversary", "anniversary_rsvp"}
+PUBLIC_PAGES = {"anniversary", "anniversary_rsvp_page", "anniversary_rsvp",
+                "anniversary_graphics", "anniversary_history"}
 WEBMASTER_PAGES = {"dashboard", "download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
 CHOIR_PAGES = {"choir_find", "choir_find_download", "choir_download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
 IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp"}
@@ -2135,6 +2136,20 @@ def create_app(config=None):
             WHERE published=1 ORDER BY event_date, position, id""").fetchall()
         return render_template("anniversary.html", events=events)
 
+    @app.route("/65th-anniversary/rsvp")
+    def anniversary_rsvp_page():
+        events = db().execute("""SELECT * FROM anniversary_events
+            WHERE published=1 ORDER BY event_date, position, id""").fetchall()
+        return render_template("anniversary_rsvp.html", events=events)
+
+    @app.route("/65th-anniversary/graphics")
+    def anniversary_graphics():
+        return render_template("anniversary_graphics.html")
+
+    @app.route("/65th-anniversary/history")
+    def anniversary_history():
+        return render_template("anniversary_history.html")
+
     @app.route("/65th-anniversary/events/<int:event_id>/rsvp", methods=["POST"])
     def anniversary_rsvp(event_id):
         conn = db()
@@ -2144,7 +2159,7 @@ def create_app(config=None):
             abort(404)
         if not event["rsvp_open"]:
             flash("RSVPs are not open for this event.", "error")
-            return redirect(url_for("anniversary") + f"#event-{event_id}")
+            return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
 
         name = request.form.get("name", "").strip()
         contact = request.form.get("contact", "").strip()
@@ -2166,14 +2181,14 @@ def create_app(config=None):
         if errors:
             for message in errors:
                 flash(message, "error")
-            return redirect(url_for("anniversary") + f"#event-{event_id}")
+            return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
 
         conn.execute("""INSERT INTO anniversary_rsvps
             (event_id,name,contact,party_count,notes,created) VALUES(?,?,?,?,?,?)""",
                      (event_id, name, contact, party_count, notes, datetime.utcnow().isoformat(timespec="seconds")))
         conn.commit()
         flash("Thank you. Your RSVP has been received.", "ok")
-        return redirect(url_for("anniversary") + f"#event-{event_id}")
+        return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
 
     @app.route("/")
     @need()

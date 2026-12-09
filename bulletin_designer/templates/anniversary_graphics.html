@@ -1,0 +1,28 @@
+{% extends "anniversary_base.html" %}{% block title %}Anniversary Graphics{% endblock %}
+{% block content %}
+<div class="anniversary-page anniversary-subpage">
+  <header class="anniversary-page-title">
+    <p class="eyebrow">Creative direction</p>
+    <h1>Graphics &amp; Logo Concepts</h1>
+    <p>These three supplied images are concepts for comparison, not a final selected anniversary logo. Future graphics can be added here as the visual identity develops.</p>
+  </header>
+  <div class="concept-grid">
+    <figure>
+      <img src="{{ url_for('static', filename='anniversary/logo-concept-1.png') }}" alt="Logo concept with the parish church, fisherman statue, waves, gold anchor and cross, and a banner reading Anchored in Christ above 65 Years of Faith">
+      <figcaption><strong>Concept 1</strong><span>Oval composition with a central banner and prominent gold 65.</span></figcaption>
+    </figure>
+    <figure>
+      <img src="{{ url_for('static', filename='anniversary/logo-concept-2.png') }}" alt="Round logo concept with the parish church, fisherman statue, waves, gold anchor and cross, and the words Anchored in Christ, 65 Years of Faith">
+      <figcaption><strong>Concept 2</strong><span>Round emblem with the anchor and cross centered over the waves.</span></figcaption>
+    </figure>
+    <figure>
+      <img src="{{ url_for('static', filename='anniversary/logo-concept-3.png') }}" alt="Round logo concept with the parish church, fisherman statue, waves, gold anchor and cross, and the words Anchored in Christ above 65 Years of Faith">
+      <figcaption><strong>Concept 3</strong><span>Round emblem with a wide cream banner and large 65 at the base.</span></figcaption>
+    </figure>
+  </div>
+  <section class="upload-ready-placeholder">
+    <h2>Future anniversary graphics</h2>
+    <p>Approved banners, invitations, social graphics, and the final logo can be organized here when they are ready.</p>
+  </section>
+</div>
+{% endblock %}

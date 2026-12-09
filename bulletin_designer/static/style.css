@@ -587,39 +587,123 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .sheet .pg-foot.slim.pg-left .foot-page { margin-left: 0; }
 .sheet .pg-foot.slim.pg-left .foot-name { margin-left: auto; }
 
-/* ---------- Public 65th Anniversary page ---------- */
+/* ---------- Public 65th Anniversary mini-site ---------- */
 .anniversary-callout { display: flex; align-items: center; justify-content: space-between; gap: 1.5em; padding: 1.2em;
   margin-bottom: 1.5em; border: 2px solid var(--gold-bright); border-radius: 12px; background: var(--cream); }
 .anniversary-callout h2 { margin: .1em 0; }
 .eyebrow { margin: 0; color: var(--gold); font: bold 12pt/1.3 "Helvetica Neue", Arial, sans-serif; letter-spacing: .12em; text-transform: uppercase; }
-.anniversary-page { margin-top: -1.5em; }
-.anniversary-hero { margin: 0 -1.2em 2em; padding: clamp(3em, 9vw, 6em) max(1.2em, calc((100vw - 1000px) / 2));
-  color: #fff; background: linear-gradient(135deg, rgba(11,61,46,.97), rgba(31,107,77,.9)), url(banner-waves.svg) center / cover; }
-.anniversary-hero .eyebrow { color: #f3e6bd; }
-.anniversary-hero h1 { max-width: 760px; margin: .15em 0; color: #fff; font: bold clamp(32pt, 7vw, 56pt)/1.05 "Playfair Display", Georgia, serif; }
+.anniversary-site {
+  --ann-navy: #062b4f; --ann-blue: #0c4f86; --ann-royal: #1769aa; --ann-gold: #d7a928;
+  --ann-gold-light: #f2d781; --ann-cream: #fff8e7; --ann-line: #d9c27b;
+  overflow-x: hidden; background: #f8fbff; color: #152537;
+}
+.anniversary-site main { max-width: 1180px; margin: 0 auto; padding: 0 1.2em 3em; }
+.anniversary-site h1, .anniversary-site h2, .anniversary-site h3 { color: var(--ann-navy); }
+.anniversary-site h1, .anniversary-site h2, .anniversary-site h3, .anniversary-site p, .anniversary-site a { overflow-wrap: anywhere; }
+.anniversary-site a { color: var(--ann-blue); }
+.anniversary-site .btn { background: var(--ann-blue); color: #fff; }
+.anniversary-header { position: sticky; top: 0; z-index: 1000; color: #fff; background: var(--ann-navy);
+  border-bottom: 5px solid var(--ann-gold); box-shadow: 0 3px 12px rgba(0,20,45,.28); }
+.anniversary-header-inner { display: flex; max-width: 1220px; margin: 0 auto; padding: .55em 1.2em; align-items: center; gap: 1.5em; }
+.anniversary-brand { display: flex; min-width: 17em; margin-right: auto; align-items: center; gap: .7em; color: #fff !important; text-decoration: none; }
+.anniversary-brand img { width: 58px; height: 58px; object-fit: contain; }
+.anniversary-brand span { display: flex; flex-direction: column; font-family: "Helvetica Neue", Arial, sans-serif; line-height: 1.15; }
+.anniversary-brand strong { font-size: 14pt; }
+.anniversary-brand small { color: var(--ann-gold-light); font-size: 12pt; letter-spacing: .08em; text-transform: uppercase; }
+.anniversary-header nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .3em; }
+.anniversary-header nav a { padding: .45em .65em; color: #fff; border-radius: 5px; font: bold 12pt "Helvetica Neue", Arial, sans-serif; text-decoration: none; }
+.anniversary-header nav a:hover, .anniversary-header nav a:focus-visible, .anniversary-header nav a[aria-current="page"] {
+  color: var(--ann-navy); background: var(--ann-gold-light); }
+.anniversary-header nav .back-to-bulletin { margin-left: .35em; border: 2px solid var(--ann-gold-light); }
+.anniversary-page { margin-top: 0; }
+.anniversary-page, .anniversary-hero-copy, .featured-concept, .anniversary-page-title,
+.anniversary-event, .event-details, .rsvp-event-card, .rsvp-event-heading, .anniversary-rsvp-form,
+.concept-grid, .concept-grid figure, .history-placeholder, .history-gallery { min-width: 0; max-width: 100%; }
+.anniversary-hero { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(18em, .75fr); gap: clamp(1.5em, 5vw, 4em);
+  align-items: center; margin: 0 -1.2em 2em; padding: clamp(2.5em, 7vw, 5em) max(1.2em, calc((100vw - 1140px) / 2));
+  color: #fff; background: radial-gradient(circle at 85% 20%, rgba(23,105,170,.75), transparent 35%),
+  linear-gradient(135deg, var(--ann-navy), var(--ann-blue)); border-bottom: 8px solid var(--ann-gold); }
+.anniversary-hero .eyebrow, .anniversary-page-title .eyebrow { color: var(--ann-gold-light); }
+.anniversary-hero h1 { max-width: 760px; margin: .15em 0; color: #fff; font: bold clamp(32pt, 6vw, 56pt)/1.05 "Playfair Display", Georgia, serif; }
 .anniversary-lead { max-width: 760px; font-size: 16pt; }
-.anniversary-jump { background: #fff; color: var(--navy); }
+.anniversary-actions { display: flex; flex-wrap: wrap; gap: .6em; }
+.anniversary-site .anniversary-jump { background: var(--ann-gold-light); color: var(--ann-navy); }
+.anniversary-site .anniversary-outline { color: #fff; background: transparent; border: 2px solid #fff; }
+.featured-concept { display: flex; flex-direction: column; align-items: center; color: #fff !important; text-align: center; text-decoration: none; }
+.featured-concept img { width: min(100%, 390px); height: auto; filter: drop-shadow(0 10px 20px rgba(0,0,0,.35)); }
+.featured-concept span { padding: .35em .7em; color: var(--ann-navy); background: var(--ann-gold-light); border-radius: 2em;
+  font: bold 12pt "Helvetica Neue", Arial, sans-serif; }
 .anniversary-section { margin: 2.5em 0; scroll-margin-top: 6em; }
 .anniversary-events { display: grid; gap: 1.25em; }
-.anniversary-event { display: grid; grid-template-columns: minmax(12em, 15em) 1fr; overflow: hidden; border: 2px solid #b7d6c0;
-  border-radius: 14px; background: #fff; box-shadow: 0 5px 18px rgba(11,61,46,.1); scroll-margin-top: 6em; }
+.anniversary-event { display: grid; grid-template-columns: minmax(12em, 15em) 1fr; overflow: hidden; border: 2px solid #c5d8e8;
+  border-radius: 14px; background: #fff; box-shadow: 0 5px 18px rgba(6,43,79,.12); scroll-margin-top: 6em; }
 .event-date { display: flex; flex-direction: column; justify-content: center; padding: 1.5em; color: #fff;
-  background: linear-gradient(145deg, var(--navy), var(--lit-b)); }
+  background: linear-gradient(145deg, var(--ann-navy), var(--ann-blue)); border-right: 5px solid var(--ann-gold); }
 .event-date strong { font: bold 18pt/1.3 "Helvetica Neue", Arial, sans-serif; }
 .event-details { padding: 1.25em 1.5em; }
 .event-details h3 { margin-top: 0; font-size: 18pt; }
-.rsvp-panel { margin-top: 1em; border-top: 1px solid var(--line); padding-top: .8em; }
-.rsvp-panel summary, .admin-add-event summary { cursor: pointer; color: var(--navy); font: bold 14pt "Helvetica Neue", Arial, sans-serif; }
-.rsvp-panel textarea, .anniversary-admin-event textarea, .admin-add-event textarea { min-height: 7em; }
+.anniversary-admin-event textarea, .admin-add-event textarea { min-height: 7em; }
 .rsvp-closed { font-weight: bold; color: var(--gold); }
-.anniversary-future { display: grid; grid-template-columns: 1fr 1fr; gap: 2em; align-items: center; padding: 2em; border-radius: 14px; background: var(--cream); }
-.photo-placeholder { display: flex; min-height: 15em; flex-direction: column; align-items: center; justify-content: center; gap: .5em;
-  padding: 2em; text-align: center; border: 3px dashed #9aae9f; border-radius: 12px; color: var(--navy); }
-.photo-placeholder strong { font: bold 18pt "Helvetica Neue", Arial, sans-serif; }
+.anniversary-links { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1.2em; }
+.anniversary-links a { display: flex; flex-direction: column; min-height: 10em; justify-content: center; padding: 1.5em;
+  color: var(--ann-navy); border: 2px solid var(--ann-line); border-radius: 12px; background: var(--ann-cream); text-decoration: none; }
+.anniversary-links strong { font: bold 18pt "Helvetica Neue", Arial, sans-serif; }
+.anniversary-links span { margin-top: .5em; color: #33495f; }
+.anniversary-subpage { padding-top: 2em; }
+.anniversary-page-title { margin: 0 0 2em; padding: 2em; color: #fff; border-left: 9px solid var(--ann-gold);
+  border-radius: 0 12px 12px 0; background: linear-gradient(115deg, var(--ann-navy), var(--ann-blue)); }
+.anniversary-page-title h1 { margin: .15em 0; color: #fff; font: bold clamp(28pt, 5vw, 44pt)/1.1 "Playfair Display", Georgia, serif; }
+.anniversary-page-title p:last-child { max-width: 800px; margin-bottom: 0; font-size: 15pt; }
+.rsvp-event-list { display: grid; gap: 1.5em; }
+.rsvp-event-card { display: grid; grid-template-columns: minmax(16em, .8fr) minmax(0, 1.2fr); overflow: hidden;
+  border: 2px solid #c5d8e8; border-radius: 14px; background: #fff; box-shadow: 0 5px 18px rgba(6,43,79,.1); scroll-margin-top: 7em; }
+.rsvp-event-heading { padding: 1.5em; color: #fff; background: linear-gradient(145deg, var(--ann-navy), var(--ann-blue)); border-right: 5px solid var(--ann-gold); }
+.rsvp-event-heading h2 { color: #fff; }
+.rsvp-event-heading > p:first-child { color: var(--ann-gold-light); font: bold 14pt "Helvetica Neue", Arial, sans-serif; }
+.anniversary-rsvp-form { padding: 1em 1.5em; }
+.anniversary-rsvp-form textarea { min-height: 7em; }
+.concept-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.3em; }
+.concept-grid figure { overflow: hidden; margin: 0; border: 2px solid var(--ann-line); border-radius: 14px; background: var(--ann-navy);
+  box-shadow: 0 5px 18px rgba(6,43,79,.14); }
+.concept-grid img { display: block; width: 100%; height: auto; aspect-ratio: 1; object-fit: contain; }
+.concept-grid figcaption { display: flex; min-height: 8em; flex-direction: column; gap: .4em; padding: 1em; color: #fff; background: var(--ann-navy); }
+.concept-grid figcaption strong { color: var(--ann-gold-light); font: bold 16pt "Helvetica Neue", Arial, sans-serif; }
+.upload-ready-placeholder { margin: 2em 0; padding: 1.5em; border: 3px dashed var(--ann-line); border-radius: 12px; background: var(--ann-cream); }
+.history-placeholder { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5em; align-items: start; }
+.history-gallery { margin-top: 2em; }
+.history-photo-slots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1em; }
+.history-photo-slots div { display: flex; min-height: 13em; flex-direction: column; align-items: center; justify-content: center;
+  color: var(--ann-navy); border: 3px dashed #9bb6cc; border-radius: 12px; background: #edf5fb; text-align: center; }
+.history-photo-slots span { font: bold 16pt "Helvetica Neue", Arial, sans-serif; }
+.history-photo-slots small { color: #405d75; }
 .admin-add-event { margin: 1.5em 0 2.5em; padding: 1em; border: 2px solid var(--line); border-radius: 8px; }
+@media (max-width: 900px) {
+  .anniversary-header-inner, .anniversary-hero { grid-template-columns: 1fr; }
+  .anniversary-header-inner { display: block; }
+  .anniversary-brand { margin-bottom: .5em; }
+  .anniversary-header nav { justify-content: flex-start; }
+  .anniversary-hero { display: grid; text-align: center; }
+  .anniversary-hero-copy { display: flex; flex-direction: column; align-items: center; }
+  .featured-concept img { width: min(70vw, 360px); }
+  .concept-grid { grid-template-columns: 1fr; }
+  .concept-grid figure { max-width: 620px; margin: 0 auto; }
+}
 @media (max-width: 700px) {
-  .anniversary-callout, .anniversary-future { display: block; }
+  .anniversary-callout, .anniversary-links, .history-placeholder, .history-photo-slots { display: block; }
+  .anniversary-links a, .history-photo-slots div { margin-bottom: 1em; }
   .anniversary-event { grid-template-columns: 1fr; }
-  .event-date { padding: 1em 1.5em; }
-  .anniversary-future .photo-placeholder { margin-top: 1.5em; }
+  .event-date { padding: 1em 1.5em; border-right: 0; border-bottom: 5px solid var(--ann-gold); }
+  .rsvp-event-card { grid-template-columns: 1fr; }
+  .rsvp-event-heading { border-right: 0; border-bottom: 5px solid var(--ann-gold); }
+  .anniversary-header { position: static; }
+  .anniversary-brand { min-width: 0; }
+  .anniversary-header nav a { width: 100%; }
+  .anniversary-header nav .back-to-bulletin { margin-left: 0; }
+  .anniversary-hero { width: auto; margin-left: -1.2em; margin-right: -1.2em; padding-left: 1.5em; padding-right: 1.5em; }
+  .anniversary-hero h1 { font-size: clamp(29pt, 12vw, 40pt); }
+  .anniversary-actions, .anniversary-actions .btn { width: 100%; }
+  .anniversary-actions .btn { text-align: center; }
+  .anniversary-page-title { padding: 1.5em; }
+  .anniversary-page-title h1 { font-size: clamp(27pt, 11vw, 38pt); }
+  .anniversary-rsvp-form { padding: 1em; }
 }

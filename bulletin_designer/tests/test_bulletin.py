@@ -69,30 +69,57 @@ def test_requires_login(app):
 
 
 def test_anniversary_page_is_public_with_seeded_events(app):
-    page = app.test_client().get("/65th-anniversary")
+    client = app.test_client()
+    page = client.get("/65th-anniversary")
     assert page.status_code == 200
     assert "Celebrating 65 Years" in page.text
     assert "Tuesday, January 12, 2027" in page.text
     assert "Friday, May 21, 2027" in page.text
     assert page.text.count("RSVP for this event") == 2
-    assert "Historical photo gallery" in page.text
+    assert "History &amp; Photos" in page.text
+    assert "Back to Bulletin" in page.text
+    assert "anniversary/logo-concept-2.png" in page.text
+    assert 'class="anniversary-header"' in page.text
+
+    rsvp = client.get("/65th-anniversary/rsvp")
+    graphics = client.get("/65th-anniversary/graphics")
+    history = client.get("/65th-anniversary/history")
+    assert rsvp.status_code == graphics.status_code == history.status_code == 200
+    assert rsvp.text.count("<form") == 2
+    assert "Concept 1" in graphics.text and "Concept 2" in graphics.text and "Concept 3" in graphics.text
+    assert "anniversary/logo-concept-1.png" in graphics.text
+    assert "anniversary/logo-concept-2.png" in graphics.text
+    assert "anniversary/logo-concept-3.png" in graphics.text
+    assert "Historical photo gallery" in history.text
+    assert "No historical claims will be published" in history.text
+
+
+def test_anniversary_header_does_not_replace_bulletin_header(app):
+    public = app.test_client()
+    assert 'class="anniversary-header"' in public.get("/65th-anniversary/history").text
+    admin = setup_admin(app)
+    dashboard = admin.get("/").text
+    assert 'class="site"' in dashboard
+    assert 'class="anniversary-header"' not in dashboard
 
 
 def test_anniversary_rsvp_validates_and_is_visible_to_admin(app):
     public = app.test_client()
-    token = tok(public, "/65th-anniversary")
+    token = tok(public, "/65th-anniversary/rsvp")
     invalid = public.post("/65th-anniversary/events/1/rsvp", data={
         "name": "", "contact": "x", "party_count": "0", "notes": "", "csrf": token,
     }, follow_redirects=True)
     assert "Enter your name" in invalid.text
     assert "Enter the number attending" in invalid.text
+    assert invalid.request.path == "/65th-anniversary/rsvp"
 
-    token = tok(public, "/65th-anniversary")
+    token = tok(public, "/65th-anniversary/rsvp")
     saved = public.post("/65th-anniversary/events/1/rsvp", data={
         "name": "Pat Parishioner", "contact": "pat@example.org", "party_count": "3",
         "notes": "Please contact me by email.", "csrf": token,
     }, follow_redirects=True)
     assert "Your RSVP has been received" in saved.text
+    assert saved.request.path == "/65th-anniversary/rsvp"
 
     admin = setup_admin(app)
     review = admin.get("/admin/anniversary")
@@ -119,6 +146,7 @@ def test_anniversary_admin_can_revise_and_add_events(app):
     assert "Updated event name" in page and "Updated details" in page
     assert "Wednesday, September 1, 2027" in page
     assert page.count("RSVP for this event") == 3
+    assert app.test_client().get("/65th-anniversary/rsvp").text.count("<form") == 3
 
 
 def create_bulletin(c, day="2026-10-25"):

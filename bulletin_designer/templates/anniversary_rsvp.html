@@ -1,0 +1,39 @@
+{% extends "anniversary_base.html" %}{% block title %}Anniversary RSVP{% endblock %}
+{% block content %}
+<div class="anniversary-page anniversary-subpage">
+  <header class="anniversary-page-title">
+    <p class="eyebrow">Join the celebration</p>
+    <h1>Anniversary RSVP</h1>
+    <p>Select the event you plan to attend. Each RSVP is saved separately so plans can be reviewed event by event.</p>
+  </header>
+  <div class="rsvp-event-list">
+  {% for event in events %}
+    <section class="rsvp-event-card" id="event-{{ event.id }}" aria-labelledby="event-title-{{ event.id }}">
+      <div class="rsvp-event-heading">
+        <p>{{ long_date(event.event_date) }}</p>
+        <h2 id="event-title-{{ event.id }}">{{ event.title or '65th Anniversary event' }}</h2>
+        <p>{{ event.summary or 'Additional details will be shared as plans are confirmed.' }}</p>
+      </div>
+      {% if event.rsvp_open %}
+      <form method="post" action="{{ url_for('anniversary_rsvp', event_id=event.id) }}" class="anniversary-rsvp-form">
+        <input type="hidden" name="csrf" value="{{ csrf() }}">
+        <label for="name-{{ event.id }}">Name</label>
+        <input id="name-{{ event.id }}" name="name" type="text" maxlength="120" autocomplete="name" required>
+        <label for="contact-{{ event.id }}">Email address or phone number</label>
+        <input id="contact-{{ event.id }}" name="contact" type="text" maxlength="200" autocomplete="email" required>
+        <label for="count-{{ event.id }}">Number attending, including you</label>
+        <input id="count-{{ event.id }}" name="party_count" type="number" min="1" max="999" step="1" value="1" required>
+        <label for="notes-{{ event.id }}">Notes (optional)</label>
+        <textarea id="notes-{{ event.id }}" name="notes" maxlength="2000" rows="4"></textarea>
+        <p><button class="btn">Send RSVP for {{ long_date(event.event_date) }}</button></p>
+      </form>
+      {% else %}
+      <p class="rsvp-closed">RSVPs are not open for this event.</p>
+      {% endif %}
+    </section>
+  {% else %}
+    <p>No anniversary events are accepting RSVPs yet. Please check back soon.</p>
+  {% endfor %}
+  </div>
+</div>
+{% endblock %}

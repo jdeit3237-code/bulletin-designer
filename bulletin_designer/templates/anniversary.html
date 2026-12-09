@@ -1,17 +1,23 @@
-{% extends "base.html" %}{% block title %}65th Anniversary{% endblock %}
+{% extends "anniversary_base.html" %}{% block title %}65th Anniversary{% endblock %}
 {% block content %}
 <div class="anniversary-page">
   <section class="anniversary-hero">
-    <p class="eyebrow">St. Peter the Fisherman Catholic Parish</p>
-    <h1>Celebrating 65 Years</h1>
-    <p class="anniversary-lead">This page will grow as anniversary plans, graphics, photographs, and stories are prepared. Check back for event updates and opportunities to celebrate together.</p>
-    <a class="btn anniversary-jump" href="#upcoming-events">View upcoming events</a>
+    <div class="anniversary-hero-copy">
+      <p class="eyebrow">St. Peter the Fisherman Catholic Parish</p>
+      <h1>Celebrating 65 Years</h1>
+      <p class="anniversary-lead">This anniversary site will grow as events, graphics, photographs, and verified stories are prepared.</p>
+      <p class="anniversary-actions"><a class="btn anniversary-jump" href="#upcoming-events">View upcoming events</a> <a class="btn anniversary-outline" href="{{ url_for('anniversary_rsvp_page') }}">RSVP</a></p>
+    </div>
+    <a class="featured-concept" href="{{ url_for('anniversary_graphics') }}">
+      <img src="{{ url_for('static', filename='anniversary/logo-concept-2.png') }}" alt="Anniversary logo concept showing St. Peter the Fisherman church, waves, a gold anchor and cross, and the words Anchored in Christ, 65 Years of Faith">
+      <span>Featured logo concept — view all concepts</span>
+    </a>
   </section>
 
   <section class="anniversary-section" id="upcoming-events" aria-labelledby="upcoming-title">
     <p class="eyebrow">Save the dates</p>
     <h2 id="upcoming-title">Upcoming anniversary events</h2>
-    <p>Each event has its own RSVP. Times, locations, and other details will be added when plans are confirmed.</p>
+    <p>Times, locations, and other details will be added when plans are confirmed.</p>
     <div class="anniversary-events">
       {% for event in events %}
       <article class="anniversary-event" id="event-{{ event.id }}">
@@ -21,25 +27,8 @@
         <div class="event-details">
           <h3>{{ event.title or '65th Anniversary event' }}</h3>
           <p>{{ event.summary or 'Additional details will be shared as plans are confirmed.' }}</p>
-          {% if event.rsvp_open %}
-          <details class="rsvp-panel">
-            <summary>RSVP for this event</summary>
-            <form method="post" action="{{ url_for('anniversary_rsvp', event_id=event.id) }}">
-              <input type="hidden" name="csrf" value="{{ csrf() }}">
-              <label for="name-{{ event.id }}">Name</label>
-              <input id="name-{{ event.id }}" name="name" type="text" maxlength="120" autocomplete="name" required>
-              <label for="contact-{{ event.id }}">Email address or phone number</label>
-              <input id="contact-{{ event.id }}" name="contact" type="text" maxlength="200" autocomplete="email" required>
-              <label for="count-{{ event.id }}">Number attending, including you</label>
-              <input id="count-{{ event.id }}" name="party_count" type="number" min="1" step="1" value="1" required>
-              <label for="notes-{{ event.id }}">Notes (optional)</label>
-              <textarea id="notes-{{ event.id }}" name="notes" maxlength="2000" rows="4"></textarea>
-              <p><button class="btn">Send RSVP</button></p>
-            </form>
-          </details>
-          {% else %}
-          <p class="rsvp-closed">RSVP details will be available later.</p>
-          {% endif %}
+          {% if event.rsvp_open %}<p><a class="btn" href="{{ url_for('anniversary_rsvp_page') }}#event-{{ event.id }}">RSVP for this event</a></p>
+          {% else %}<p class="rsvp-closed">RSVP details will be available later.</p>{% endif %}
         </div>
       </article>
       {% else %}
@@ -48,16 +37,9 @@
     </div>
   </section>
 
-  <section class="anniversary-section anniversary-future" aria-labelledby="history-title">
-    <div>
-      <p class="eyebrow">Our story</p>
-      <h2 id="history-title">Parish history</h2>
-      <p>Historical stories and milestones will be added here as they are gathered and verified.</p>
-    </div>
-    <div class="photo-placeholder" role="img" aria-label="Future historical photographs">
-      <strong>Historical photo gallery</strong>
-      <span>Photos and captions will be added here.</span>
-    </div>
+  <section class="anniversary-section anniversary-links" aria-label="Explore the anniversary site">
+    <a href="{{ url_for('anniversary_graphics') }}"><strong>Graphics &amp; logo concepts</strong><span>Compare the three concepts and prepare future anniversary artwork.</span></a>
+    <a href="{{ url_for('anniversary_history') }}"><strong>History &amp; historical photos</strong><span>A dedicated space for verified stories, milestones, images, and captions.</span></a>
   </section>
 </div>
 {% endblock %}
