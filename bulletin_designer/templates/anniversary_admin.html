@@ -67,6 +67,85 @@
   <p><button class="btn">Save result visibility</button></p>
 </form>
 
+<h2>2027 ministry ideas and concepts</h2>
+<p>Ministries are public categories for the year-long celebration. Signed-in approved users can submit ideas, but only administrators can publish them.</p>
+<details class="admin-add-event">
+  <summary>Add a ministry</summary>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="add_ministry">
+    <label for="new-ministry-name">Ministry name</label>
+    <input id="new-ministry-name" name="name" type="text" maxlength="160" required>
+    <label for="new-ministry-description">Public description (optional)</label>
+    <textarea id="new-ministry-description" name="description" maxlength="2000" rows="3"></textarea>
+    <p><button class="btn">Add ministry</button></p>
+  </form>
+</details>
+<div class="anniversary-team-admin">
+{% for ministry in ministries %}
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="save_ministry">
+    <input type="hidden" name="ministry_id" value="{{ ministry.id }}">
+    <h3>{{ ministry.name }}</h3>
+    <p class="small">{{ ministry.pending_count }} pending idea{{ '' if ministry.pending_count == 1 else 's' }}</p>
+    <label for="ministry-name-{{ ministry.id }}">Ministry name</label>
+    <input id="ministry-name-{{ ministry.id }}" name="name" type="text" maxlength="160" value="{{ ministry.name }}" required>
+    <label for="ministry-description-{{ ministry.id }}">Public description</label>
+    <textarea id="ministry-description-{{ ministry.id }}" name="description" maxlength="2000" rows="3">{{ ministry.description }}</textarea>
+    <label for="ministry-position-{{ ministry.id }}">Display order</label>
+    <input id="ministry-position-{{ ministry.id }}" name="position" type="number" value="{{ ministry.position }}">
+    <label><input name="active" type="checkbox" value="1" {{ 'checked' if ministry.active }}> Show on the public Ministries page</label>
+    <p><button class="btn">Save ministry</button></p>
+  </form>
+{% endfor %}
+</div>
+<details class="admin-add-event">
+  <summary>Add a ministry idea directly</summary>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="add_ministry_idea">
+    <label for="admin-idea-ministry">Ministry</label>
+    <select id="admin-idea-ministry" name="ministry_id" required>
+      {% for ministry in ministries %}<option value="{{ ministry.id }}">{{ ministry.name }}</option>{% endfor %}
+    </select>
+    <label for="admin-idea-title">Idea title</label>
+    <input id="admin-idea-title" name="title" type="text" maxlength="160" required>
+    <label for="admin-idea-description">Details</label>
+    <textarea id="admin-idea-description" name="description" minlength="10" maxlength="3000" rows="5" required></textarea>
+    <label for="admin-idea-status">Status</label>
+    <select id="admin-idea-status" name="status"><option value="published">Published</option><option value="pending">Pending</option></select>
+    <p><button class="btn">Add ministry idea</button></p>
+  </form>
+</details>
+<div class="anniversary-idea-admin">
+{% for idea in ministry_ideas %}
+  <form method="post" class="{{ 'pending' if idea.status == 'pending' }}">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="idea_id" value="{{ idea.id }}">
+    <p class="small">{{ idea.submitter_name or 'Administrator' }} · {{ idea.created[:10] }}</p>
+    <label for="idea-ministry-{{ idea.id }}">Ministry</label>
+    <select id="idea-ministry-{{ idea.id }}" name="ministry_id">
+      {% for ministry in ministries %}<option value="{{ ministry.id }}" {{ 'selected' if ministry.id == idea.ministry_id }}>{{ ministry.name }}</option>{% endfor %}
+    </select>
+    <label for="idea-title-{{ idea.id }}">Idea title</label>
+    <input id="idea-title-{{ idea.id }}" name="title" type="text" maxlength="160" value="{{ idea.title }}" required>
+    <label for="idea-description-{{ idea.id }}">Details</label>
+    <textarea id="idea-description-{{ idea.id }}" name="description" minlength="10" maxlength="3000" rows="5" required>{{ idea.description }}</textarea>
+    <label for="idea-status-{{ idea.id }}">Status</label>
+    <select id="idea-status-{{ idea.id }}" name="status">
+      {% for value, label in (('pending','Pending review'),('published','Published'),('declined','Declined')) %}
+      <option value="{{ value }}" {{ 'selected' if idea.status == value }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <p><button class="btn" name="action" value="save_ministry_idea">Save idea</button>
+      <button class="btn danger" name="action" value="delete_ministry_idea" onclick="return confirm('Remove this ministry idea?');">Remove</button></p>
+  </form>
+{% else %}
+  <p>No ministry ideas have been submitted.</p>
+{% endfor %}
+</div>
+
 <h2>Teams, assigned members, and volunteer signups</h2>
 <p>Create responsibility groups, assign members directly, and review public volunteer requests. Names and contact details remain private on this administration page.</p>
 <details class="admin-add-event">

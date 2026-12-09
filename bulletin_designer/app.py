@@ -62,7 +62,7 @@ ROLE_HELP = {
 PUBLIC_PAGES = {"anniversary", "anniversary_rsvp_page", "anniversary_rsvp",
                 "anniversary_graphics", "anniversary_history", "anniversary_vote",
                 "anniversary_concept_image", "anniversary_teams", "anniversary_volunteer",
-                "anniversary_shift_signup"}
+                "anniversary_shift_signup", "anniversary_ministries", "anniversary_ministry_idea"}
 WEBMASTER_PAGES = {"dashboard", "download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
 CHOIR_PAGES = {"choir_find", "choir_find_download", "choir_download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
 IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp"}
@@ -679,6 +679,15 @@ def create_app(config=None):
             status TEXT NOT NULL DEFAULT 'pending', created TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS anniversary_shift_signups_slot
             ON anniversary_shift_signups(slot_id, status, created);
+        CREATE TABLE IF NOT EXISTS anniversary_ministries(id INTEGER PRIMARY KEY,
+            name TEXT UNIQUE NOT NULL, description TEXT DEFAULT '', active INTEGER DEFAULT 1,
+            position INTEGER DEFAULT 0, created TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS anniversary_ministry_ideas(id INTEGER PRIMARY KEY,
+            ministry_id INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
+            submitted_by INTEGER, submitter_name TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
+            created TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS anniversary_ministry_ideas_ministry
+            ON anniversary_ministry_ideas(ministry_id, status, created);
         CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, bulletin_id INTEGER, label TEXT, snapshot TEXT, created TEXT, by TEXT);
         CREATE TABLE IF NOT EXISTS user_sections(user_id INTEGER, section_id INTEGER,
             PRIMARY KEY(user_id, section_id));
@@ -814,6 +823,11 @@ def create_app(config=None):
                 (title,description,alt,image,is_static,active,position,created)
                 VALUES(?,?,?,?,1,1,?,?)""",
                          (title, description, alt, image, position, datetime.utcnow().isoformat(timespec="seconds")))
+        for position, name in enumerate(("Music", "Lectors", "Ushers", "Sacristans", "AV",
+                                         "Food Pantry", "Faith Formation", "Knights of Columbus")):
+            conn.execute("""INSERT OR IGNORE INTO anniversary_ministries
+                (name,description,active,position,created) VALUES(?,'',1,?,?)""",
+                         (name, position, datetime.utcnow().isoformat(timespec="seconds")))
         if not conn.execute("SELECT 1 FROM users").fetchone():
             pw = os.environ.get("BULLETIN_ADMIN_PASSWORD") or secrets.token_urlsafe(12)
             conn.execute("INSERT INTO users(username,display_name,pw_hash,role,must_reset) VALUES(?,?,?,?,1)",
@@ -2228,6 +2242,48 @@ def create_app(config=None):
             WHERE s.active=1 AND t.active=1 GROUP BY s.id
             ORDER BY s.shift_date, s.start_time, t.position, t.name, s.id""").fetchall()
         return render_template("anniversary_teams.html", teams=teams, slots=slots)
+
+    @app.route("/65th-anniversary/ministries")
+    def anniversary_ministries():
+        conn = db()
+        ministries = conn.execute("""SELECT * FROM anniversary_ministries
+            WHERE active=1 ORDER BY position, name, id""").fetchall()
+        ideas = conn.execute("""SELECT i.*, m.name AS ministry_name
+            FROM anniversary_ministry_ideas i JOIN anniversary_ministries m ON m.id=i.ministry_id
+            WHERE i.status='published' AND m.active=1
+            ORDER BY m.position, m.name, i.created, i.id""").fetchall()
+        ideas_by_ministry = {}
+        for idea in ideas:
+            ideas_by_ministry.setdefault(idea["ministry_id"], []).append(idea)
+        return render_template("anniversary_ministries.html", ministries=ministries,
+                               ideas_by_ministry=ideas_by_ministry)
+
+    @app.route("/65th-anniversary/ministries/ideas", methods=["POST"])
+    @need()
+    def anniversary_ministry_idea():
+        conn = db()
+        try:
+            ministry_id = int(request.form.get("ministry_id", 0))
+        except ValueError:
+            ministry_id = 0
+        ministry = conn.execute("SELECT id FROM anniversary_ministries WHERE id=? AND active=1",
+                                (ministry_id,)).fetchone()
+        title = request.form.get("title", "").strip()[:160]
+        description = request.form.get("description", "").strip()[:3000]
+        if not ministry:
+            flash("Choose an active ministry.", "error")
+        elif len(title) < 3 or len(description) < 10:
+            flash("Enter an idea title and at least 10 characters of details.", "error")
+        else:
+            submitter_name = (g.user["display_name"] or g.user["username"])[:160]
+            conn.execute("""INSERT INTO anniversary_ministry_ideas
+                (ministry_id,title,description,submitted_by,submitter_name,status,created)
+                VALUES(?,?,?,?,?,'pending',?)""",
+                         (ministry_id, title, description, g.user["id"], submitter_name,
+                          datetime.utcnow().isoformat(timespec="seconds")))
+            conn.commit()
+            flash("Your ministry idea was submitted for administrator review.", "ok")
+        return redirect(url_for("anniversary_ministries") + "#submit-idea")
 
     @app.route("/65th-anniversary/teams/volunteer", methods=["POST"])
     def anniversary_volunteer():
@@ -5953,7 +6009,9 @@ def create_app(config=None):
             admin_actions = ("add_concept", "save_concept", "results_visibility", "add_team",
                              "save_team", "add_team_member", "save_team_member", "delete_team_member",
                              "add_volunteer_slot", "save_volunteer_slot", "save_shift_signup",
-                             "delete_shift_signup", "import_parishioners", "save_parishioner")
+                             "delete_shift_signup", "import_parishioners", "save_parishioner",
+                             "add_ministry", "save_ministry", "add_ministry_idea",
+                             "save_ministry_idea", "delete_ministry_idea")
             if action in admin_actions and g.user["role"] != "admin":
                 abort(403)
             if action in ("add_event", "save_event"):
@@ -6269,6 +6327,79 @@ def create_app(config=None):
                                   request.form.get("notes", "").strip()[:1000], parishioner_id))
                     conn.commit()
                     flash("Parish household saved.", "ok")
+            elif action == "add_ministry":
+                name = request.form.get("name", "").strip()[:160]
+                if not name:
+                    flash("Enter a ministry name.", "error")
+                elif conn.execute("SELECT id FROM anniversary_ministries WHERE lower(name)=lower(?)",
+                                  (name,)).fetchone():
+                    flash("That ministry is already listed.", "error")
+                else:
+                    position = conn.execute("SELECT COALESCE(MAX(position),-1)+1 FROM anniversary_ministries").fetchone()[0]
+                    conn.execute("""INSERT INTO anniversary_ministries
+                        (name,description,active,position,created) VALUES(?,?,1,?,?)""",
+                                 (name, request.form.get("description", "").strip()[:2000],
+                                  position, datetime.utcnow().isoformat(timespec="seconds")))
+                    conn.commit()
+                    flash("Anniversary ministry added.", "ok")
+            elif action == "save_ministry":
+                ministry_id = int(request.form.get("ministry_id", 0))
+                ministry = conn.execute("SELECT * FROM anniversary_ministries WHERE id=?", (ministry_id,)).fetchone()
+                if not ministry:
+                    abort(404)
+                name = request.form.get("name", "").strip()[:160]
+                duplicate = conn.execute("""SELECT id FROM anniversary_ministries
+                    WHERE lower(name)=lower(?) AND id<>?""", (name, ministry_id)).fetchone()
+                if not name or duplicate:
+                    flash("Enter a unique ministry name.", "error")
+                else:
+                    try:
+                        position = int(request.form.get("position", ministry["position"]))
+                    except ValueError:
+                        position = ministry["position"]
+                    conn.execute("""UPDATE anniversary_ministries
+                        SET name=?, description=?, active=?, position=? WHERE id=?""",
+                                 (name, request.form.get("description", "").strip()[:2000],
+                                  1 if request.form.get("active") else 0, position, ministry_id))
+                    conn.commit()
+                    flash("Anniversary ministry saved.", "ok")
+            elif action in ("add_ministry_idea", "save_ministry_idea"):
+                idea_id = int(request.form.get("idea_id", 0))
+                try:
+                    ministry_id = int(request.form.get("ministry_id", 0))
+                except ValueError:
+                    ministry_id = 0
+                ministry = conn.execute("SELECT id FROM anniversary_ministries WHERE id=?",
+                                        (ministry_id,)).fetchone()
+                title = request.form.get("title", "").strip()[:160]
+                description = request.form.get("description", "").strip()[:3000]
+                status = request.form.get("status", "pending")
+                if status not in ("pending", "published", "declined"):
+                    status = "pending"
+                if not ministry or len(title) < 3 or len(description) < 10:
+                    flash("Choose a ministry and enter an idea title and details.", "error")
+                elif action == "add_ministry_idea":
+                    conn.execute("""INSERT INTO anniversary_ministry_ideas
+                        (ministry_id,title,description,submitted_by,submitter_name,status,created)
+                        VALUES(?,?,?,?,'Administrator',?,?)""",
+                                 (ministry_id, title, description, g.user["id"], status,
+                                  datetime.utcnow().isoformat(timespec="seconds")))
+                    conn.commit()
+                    flash("Ministry idea added.", "ok")
+                else:
+                    if not conn.execute("SELECT id FROM anniversary_ministry_ideas WHERE id=?",
+                                        (idea_id,)).fetchone():
+                        abort(404)
+                    conn.execute("""UPDATE anniversary_ministry_ideas
+                        SET ministry_id=?, title=?, description=?, status=? WHERE id=?""",
+                                 (ministry_id, title, description, status, idea_id))
+                    conn.commit()
+                    flash("Ministry idea saved.", "ok")
+            elif action == "delete_ministry_idea":
+                conn.execute("DELETE FROM anniversary_ministry_ideas WHERE id=?",
+                             (int(request.form.get("idea_id", 0)),))
+                conn.commit()
+                flash("Ministry idea removed.", "ok")
             else:
                 abort(400)
             return redirect(url_for("anniversary_admin"))
@@ -6280,7 +6411,7 @@ def create_app(config=None):
         rsvps = conn.execute("""SELECT r.*, e.event_date, e.title AS event_title
             FROM anniversary_rsvps r JOIN anniversary_events e ON e.id=r.event_id
             ORDER BY e.event_date, r.created DESC, r.id DESC""").fetchall()
-        concepts = results = teams = team_members = volunteer_slots = shift_signups = parishioners = []
+        concepts = results = teams = team_members = volunteer_slots = shift_signups = parishioners = ministries = ministry_ideas = []
         results_public = False
         ballot_count = 0
         if g.user["role"] == "admin":
@@ -6312,10 +6443,19 @@ def create_app(config=None):
             parishioners = conn.execute("""SELECT p.*,
                 (SELECT COUNT(*) FROM anniversary_rsvps r WHERE r.parishioner_id=p.id) AS rsvp_count
                 FROM anniversary_parishioners p ORDER BY p.active DESC, p.household_name, p.id""").fetchall()
+            ministries = conn.execute("""SELECT m.*,
+                (SELECT COUNT(*) FROM anniversary_ministry_ideas i
+                 WHERE i.ministry_id=m.id AND i.status='pending') AS pending_count
+                FROM anniversary_ministries m ORDER BY m.position, m.name, m.id""").fetchall()
+            ministry_ideas = conn.execute("""SELECT i.*, m.name AS ministry_name
+                FROM anniversary_ministry_ideas i JOIN anniversary_ministries m ON m.id=i.ministry_id
+                ORDER BY CASE i.status WHEN 'pending' THEN 0 WHEN 'published' THEN 1 ELSE 2 END,
+                m.position, m.name, i.created, i.id""").fetchall()
         return render_template("anniversary_admin.html", events=events, rsvps=rsvps, concepts=concepts,
                                results=results, results_public=results_public, ballot_count=ballot_count,
                                teams=teams, team_members=team_members, volunteer_slots=volunteer_slots,
-                               shift_signups=shift_signups, parishioners=parishioners)
+                               shift_signups=shift_signups, parishioners=parishioners,
+                               ministries=ministries, ministry_ideas=ministry_ideas)
 
     @app.route("/admin/users", methods=["GET", "POST"])
     @need("admin", "editor")

@@ -10,7 +10,7 @@ BULLETIN_ADMIN_PASSWORD=choose-one python3 bulletin_designer/app.py   # http://l
 Without `BULLETIN_ADMIN_PASSWORD` a one-time admin password is printed at first start; the admin must change it at first login.
 
 ## Features
-- **Public 65th Anniversary mini-site**: `/65th-anniversary` provides a blue-and-gold celebration home with dedicated RSVP, teams/volunteer calendar, graphics/voting, and history pages. Admins can import active parishioner households for priority RSVP phases, manage teams and project hours, approve volunteer signups, upload logo concepts, and privately review ranked voting at `/admin/anniversary`.
+- **Public 65th Anniversary mini-site**: `/65th-anniversary` provides a blue-and-gold, year-long 2027 celebration home with dedicated RSVP, teams/volunteer calendar, ministry ideas, graphics/voting, and history pages. Admins can import active parishioner households for priority RSVP phases, manage teams and project hours, approve volunteer and ministry submissions, upload logo concepts, and privately review ranked voting at `/admin/anniversary`.
 - **Sections from the Oct 2026 bulletins**: cover, staff, welcome, This Week in Our Parish (calendar table), Mass schedule/intentions/ministers (submission form), readings, pastor, prayer list, announcements, food pantry, ministries, sacraments, giving, sponsors.
 - **Standing vs. weekly**: standing sections (staff, welcome, pantry...) carry forward and layout is remembered; weekly sections start empty and are flagged "Needs this week's content".
 - **Extra sections each week**: add, reorder, set pages and 1/2 columns per section; "Remove" for week-only sections.

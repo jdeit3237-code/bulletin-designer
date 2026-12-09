@@ -84,7 +84,8 @@ def test_anniversary_page_is_public_with_seeded_events(app):
     rsvp = client.get("/65th-anniversary/rsvp")
     graphics = client.get("/65th-anniversary/graphics")
     history = client.get("/65th-anniversary/history")
-    assert rsvp.status_code == graphics.status_code == history.status_code == 200
+    ministries = client.get("/65th-anniversary/ministries")
+    assert rsvp.status_code == graphics.status_code == history.status_code == ministries.status_code == 200
     assert rsvp.text.count("<form") == 2
     assert "Concept 1" in graphics.text and "Concept 2" in graphics.text and "Concept 3" in graphics.text
     assert "anniversary/logo-concept-1.png" in graphics.text
@@ -92,6 +93,8 @@ def test_anniversary_page_is_public_with_seeded_events(app):
     assert "anniversary/logo-concept-3.png" in graphics.text
     assert "Historical photo gallery" in history.text
     assert "No historical claims will be published" in history.text
+    assert "throughout 2027" in page.text
+    assert "Music" in ministries.text and "Knights of Columbus" in ministries.text
 
 
 def test_anniversary_header_does_not_replace_bulletin_header(app):
@@ -343,6 +346,44 @@ def test_anniversary_priority_rsvp_matches_imported_active_households(app):
         "party_count": "8", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
     assert "Your RSVP has been received" in guests.text
+
+
+def test_anniversary_ministry_ideas_require_admin_publication(app):
+    admin = setup_admin(app)
+    public = app.test_client().get("/65th-anniversary/ministries")
+    for ministry in ("Music", "Lectors", "Ushers", "Sacristans", "AV", "Food Pantry",
+                     "Faith Formation", "Knights of Columbus"):
+        assert ministry in public.text
+
+    contributor = register_user(app, admin, "music-idea@example.org", "viewer")
+    submitted = contributor.post("/65th-anniversary/ministries/ideas", data={
+        "ministry_id": "1", "title": "Music anniversary concept",
+        "description": "A ministry-specific concept for administrator review.",
+        "csrf": tok(contributor, "/65th-anniversary/ministries"),
+    }, follow_redirects=True)
+    assert "submitted for administrator review" in submitted.text
+    assert "Music anniversary concept" not in app.test_client().get("/65th-anniversary/ministries").text
+
+    review = admin.get("/admin/anniversary")
+    assert "Music anniversary concept" in review.text
+    assert "music-idea@example.org" in review.text
+    published = admin.post("/admin/anniversary", data={
+        "action": "save_ministry_idea", "idea_id": "1", "ministry_id": "1",
+        "title": "Music anniversary concept",
+        "description": "A ministry-specific concept for administrator review.",
+        "status": "published", "csrf": tok(admin, "/admin/anniversary"),
+    }, follow_redirects=True)
+    assert "Ministry idea saved" in published.text
+    public = app.test_client().get("/65th-anniversary/ministries").text
+    assert "Music anniversary concept" in public
+
+    added = admin.post("/admin/anniversary", data={
+        "action": "add_ministry", "name": "Additional Ministry",
+        "description": "Added as anniversary needs develop.",
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, follow_redirects=True)
+    assert "Anniversary ministry added" in added.text
+    assert "Additional Ministry" in app.test_client().get("/65th-anniversary/ministries").text
 
 
 def create_bulletin(c, day="2026-10-25"):

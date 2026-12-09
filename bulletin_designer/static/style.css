@@ -684,6 +684,11 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .anniversary-team-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(16em, 1fr)); gap: 1.2em; }
 .anniversary-team-grid article { padding: 1.3em; border: 2px solid var(--ann-line); border-radius: 12px; background: var(--ann-cream); }
 .anniversary-team-grid article h3 { margin-top: 0; }
+.anniversary-ministry-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(19em, 1fr)); gap: 1.2em; }
+.anniversary-ministry-grid > section { padding: 1.3em; border: 2px solid var(--ann-line); border-radius: 12px; background: var(--ann-cream); }
+.anniversary-ministry-grid > section h2 { margin-top: 0; }
+.anniversary-ministry-grid article { margin-top: 1em; padding: 1em; border-left: 5px solid var(--ann-gold); background: #fff; }
+.anniversary-ministry-grid article h3 { margin-top: 0; }
 .anniversary-calendar { display: grid; gap: 1em; }
 .anniversary-calendar > article { display: grid; grid-template-columns: minmax(12em, 16em) 1fr; overflow: hidden;
   border: 2px solid #c5d8e8; border-radius: 12px; background: #fff; box-shadow: 0 4px 14px rgba(6,43,79,.1); }
@@ -701,6 +706,9 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
   padding: 1em; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
 .anniversary-parishioner-admin { display: grid; grid-template-columns: repeat(auto-fit, minmax(20em, 1fr)); gap: 1em; margin-bottom: 2.5em; }
 .anniversary-parishioner-admin form { padding: 1em; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
+.anniversary-idea-admin { display: grid; grid-template-columns: repeat(auto-fit, minmax(20em, 1fr)); gap: 1em; margin-bottom: 2.5em; }
+.anniversary-idea-admin form { padding: 1em; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
+.anniversary-idea-admin form.pending { border-color: #b27800; background: #fff9e6; }
 .anniversary-member-list > form.pending { border-color: #b27800; background: #fff9e6; }
 .anniversary-member-list { margin-bottom: 2.5em; }
 .anniversary-slot-admin { margin-bottom: 1.5em; }

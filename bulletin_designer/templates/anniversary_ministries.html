@@ -1,0 +1,51 @@
+{% extends "anniversary_base.html" %}{% block title %}Anniversary Ministries{% endblock %}
+{% block content %}
+<div class="anniversary-page anniversary-subpage">
+  <header class="anniversary-page-title">
+    <p class="eyebrow">A year of parish participation</p>
+    <h1>2027 Ministry Ideas &amp; Concepts</h1>
+    <p>Each ministry can develop its own ideas for the parish's year-long anniversary celebration. Published concepts are organized by ministry below.</p>
+  </header>
+
+  <div class="anniversary-ministry-grid">
+  {% for ministry in ministries %}
+    <section aria-labelledby="ministry-{{ ministry.id }}">
+      <h2 id="ministry-{{ ministry.id }}">{{ ministry.name }}</h2>
+      {% if ministry.description %}<p>{{ ministry.description }}</p>{% endif %}
+      {% for idea in ideas_by_ministry.get(ministry.id, []) %}
+      <article>
+        <h3>{{ idea.title }}</h3>
+        <p>{{ idea.description }}</p>
+      </article>
+      {% else %}
+      <p class="small">Ideas and concepts for this ministry are being developed.</p>
+      {% endfor %}
+    </section>
+  {% endfor %}
+  </div>
+
+  <section class="anniversary-vote" id="submit-idea" aria-labelledby="submit-idea-heading">
+    <p class="eyebrow">Contribute an idea</p>
+    <h2 id="submit-idea-heading">Submit a ministry concept</h2>
+    {% if g.user %}
+    <p>Approved Bulletin Designer users can send an idea for administrator review. It will not appear publicly until an administrator publishes it.</p>
+    <form method="post" action="{{ url_for('anniversary_ministry_idea') }}">
+      <input type="hidden" name="csrf" value="{{ csrf() }}">
+      <label for="idea-ministry">Ministry</label>
+      <select id="idea-ministry" name="ministry_id" required>
+        <option value="">Choose a ministry</option>
+        {% for ministry in ministries %}<option value="{{ ministry.id }}">{{ ministry.name }}</option>{% endfor %}
+      </select>
+      <label for="idea-title">Idea or concept title</label>
+      <input id="idea-title" name="title" type="text" maxlength="160" required>
+      <label for="idea-description">Details</label>
+      <textarea id="idea-description" name="description" minlength="10" maxlength="3000" rows="6" required></textarea>
+      <p><button class="btn anniversary-jump">Submit idea for review</button></p>
+    </form>
+    {% else %}
+    <p>Sign in with an approved account to submit a ministry idea.</p>
+    <p><a class="btn anniversary-jump" href="{{ url_for('login') }}">Sign in</a></p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
