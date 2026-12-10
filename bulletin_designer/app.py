@@ -50,7 +50,7 @@ except ImportError:
 
 BULLETS = {"disc": "\u2022 Round dot", "circle": "\u25e6 Open circle", "square": "\u25aa Square", "dash": "\u2013 Dash", "check": "\u2713 Check mark", "arrow": "\u27a4 Arrow", "cross": "\u271d Cross", "star": "\u2605 Star"}
 
-ROLES = ("admin", "editor", "contributor", "webmaster", "choir", "viewer")
+ROLES = ("admin", "editor", "contributor", "webmaster", "choir", "viewer", "anniversary")
 ROLE_HELP = {
     "admin": "Manage users, sections and layout; everything an editor can do.",
     "editor": "Edit every section, approve contributions, publish the bulletin.",
@@ -58,13 +58,16 @@ ROLE_HELP = {
     "webmaster": "Sees only the list of published bulletins and can download the web PDF of each (nothing else).",
     "choir": "Choir Director: sees only Choir music (find and download songs); no bulletins, slides or other menus.",
     "viewer": "Read-only access to drafts and published bulletins.",
+    "anniversary": "Approved anniversary participant: can vote and submit ministry ideas, with no Bulletin access.",
 }
 PUBLIC_PAGES = {"anniversary", "anniversary_rsvp_page", "anniversary_rsvp",
                 "anniversary_graphics", "anniversary_history", "anniversary_vote",
                 "anniversary_concept_image", "anniversary_teams", "anniversary_volunteer",
-                "anniversary_shift_signup", "anniversary_ministries", "anniversary_ministry_idea"}
+                "anniversary_shift_signup", "anniversary_ministries", "anniversary_ministry_idea",
+                "anniversary_register"}
 WEBMASTER_PAGES = {"dashboard", "download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
 CHOIR_PAGES = {"choir_find", "choir_find_download", "choir_download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
+ANNIVERSARY_USER_PAGES = {"password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
 IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp"}
 PHOTO_SHAPES = {"3:2": (1.5, "Wide (3 by 2)"), "1:1": (1.0, "Square"), "2:3": (2 / 3, "Tall (2 by 3)"), "3:1": (3.0, "Banner (3 by 1)"), "16:9": (16 / 9, "Widescreen (16 by 9)")}
 LIBRARY_EXT = IMAGE_EXT | {"tif", "tiff"}
@@ -655,7 +658,7 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS anniversary_concepts(id INTEGER PRIMARY KEY, title TEXT NOT NULL,
             description TEXT DEFAULT '', alt TEXT NOT NULL, image TEXT UNIQUE NOT NULL,
             is_static INTEGER DEFAULT 0, active INTEGER DEFAULT 1, position INTEGER DEFAULT 0,
-            created TEXT NOT NULL);
+            deleted INTEGER DEFAULT 0, created TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS anniversary_votes(user_id INTEGER NOT NULL, concept_id INTEGER NOT NULL,
             rank INTEGER NOT NULL, created TEXT NOT NULL, PRIMARY KEY(user_id, rank),
             UNIQUE(user_id, concept_id));
@@ -711,6 +714,8 @@ def create_app(config=None):
             conn.execute("ALTER TABLE anniversary_events ADD COLUMN rsvp_phase TEXT NOT NULL DEFAULT 'public'")
         if "parishioner_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}:
             conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN parishioner_id INTEGER")
+        if "deleted" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_concepts)")}:
+            conn.execute("ALTER TABLE anniversary_concepts ADD COLUMN deleted INTEGER DEFAULT 0")
         for slug, title, weekly, pages, hint in DEFAULT_SECTIONS:
             if not conn.execute("SELECT 1 FROM sections WHERE slug=?", (slug,)).fetchone():
                 top = conn.execute("SELECT COALESCE(MAX(position),0)+1 m FROM sections").fetchone()["m"]
@@ -889,6 +894,10 @@ def create_app(config=None):
         if g.user and g.user["role"] == "choir" and request.endpoint not in CHOIR_PAGES:
             if request.endpoint == "dashboard":
                 return redirect(url_for("choir_find"))
+            abort(403)
+        if g.user and g.user["role"] == "anniversary" and request.endpoint not in ANNIVERSARY_USER_PAGES:
+            if request.endpoint == "dashboard":
+                return redirect(url_for("anniversary"))
             abort(403)
 
     app.jinja_env.globals["csrf"] = lambda: session.get("csrf", "")
@@ -2049,7 +2058,8 @@ def create_app(config=None):
             who = request.form.get("username", "").strip().lower()
             u = db().execute("SELECT * FROM users WHERE username=? OR (email<>'' AND email=?)", (who, who)).fetchone()
             if u and u["active"] == 0:
-                flash("This account is deactivated. Ask an administrator.", "error")
+                flash("This anniversary account is awaiting administrator approval." if u["role"] == "anniversary"
+                      else "This account is deactivated. Ask an administrator.", "error")
                 return render_template("login.html")
             if u and check_password_hash(u["pw_hash"], request.form.get("password", "")):
                 session.clear()
@@ -2057,12 +2067,40 @@ def create_app(config=None):
                 session["csrf"] = secrets.token_hex(16)
                 db().execute("UPDATE users SET last_login=?, last_seen=? WHERE id=?", ((datetime.utcnow().isoformat(),) * 2) + (u["id"],))
                 db().commit()
-                return redirect(safe_next(request.args.get("next")) or url_for("dashboard"))
+                destination = "anniversary" if u["role"] == "anniversary" else "dashboard"
+                return redirect(safe_next(request.args.get("next")) or url_for(destination))
             flash("Incorrect email or password.", "error")
         return render_template("login.html")
 
     # ---------- email, registration and password recovery ----------
     EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+    @app.route("/65th-anniversary/register", methods=["GET", "POST"])
+    def anniversary_register():
+        if g.user:
+            return redirect(url_for("anniversary"))
+        if request.method == "POST":
+            name = request.form.get("display_name", "").strip()[:160]
+            email = request.form.get("email", "").strip().lower()[:200]
+            password = request.form.get("password", "")
+            if len(name) < 2:
+                flash("Enter your name.", "error")
+            elif not EMAIL_RE.match(email):
+                flash("Enter a valid email address.", "error")
+            elif len(password) < 10 or password != request.form.get("again", ""):
+                flash("Type the same password twice, at least 10 characters.", "error")
+            elif db().execute("SELECT id FROM users WHERE username=? OR email=?", (email, email)).fetchone():
+                flash("An account already uses that email address. Sign in or reset its password.", "error")
+            else:
+                conn = db()
+                conn.execute("""INSERT INTO users
+                    (username,email,display_name,pw_hash,role,must_reset,active)
+                    VALUES(?,?,?,?,?,0,0)""",
+                             (email, email, name, generate_password_hash(password), "anniversary"))
+                conn.commit()
+                flash("Your anniversary account request was received. You can sign in after an administrator approves it.", "ok")
+                return redirect(url_for("login"))
+        return render_template("anniversary_register.html")
 
     def send_mail(to, subject, body):
         """Send through the SMTP account set in environment variables; returns True if sent."""
@@ -2217,7 +2255,7 @@ def create_app(config=None):
     def anniversary_graphics():
         conn = db()
         concepts = conn.execute("""SELECT * FROM anniversary_concepts
-            WHERE active=1 ORDER BY position, id""").fetchall()
+            WHERE active=1 AND deleted=0 ORDER BY position, id""").fetchall()
         my_votes = {}
         if g.user:
             my_votes = {r["rank"]: r["concept_id"] for r in conn.execute(
@@ -2380,12 +2418,13 @@ def create_app(config=None):
             COALESCE(SUM(CASE WHEN v.rank=3 THEN 1 ELSE 0 END),0) AS third_votes
             FROM anniversary_concepts c
             LEFT JOIN anniversary_votes v ON v.concept_id=c.id
-            WHERE c.active=1 GROUP BY c.id
+            WHERE c.active=1 AND c.deleted=0 GROUP BY c.id
             ORDER BY score DESC, first_votes DESC, second_votes DESC, third_votes DESC, c.position, c.id""").fetchall()
 
     @app.route("/65th-anniversary/concepts/<int:concept_id>/image")
     def anniversary_concept_image(concept_id):
-        concept = db().execute("SELECT * FROM anniversary_concepts WHERE id=? AND is_static=0",
+        concept = db().execute("""SELECT * FROM anniversary_concepts
+            WHERE id=? AND is_static=0 AND deleted=0""",
                                (concept_id,)).fetchone()
         if not concept or (not concept["active"] and (not g.user or g.user["role"] != "admin")):
             abort(404)
@@ -2395,7 +2434,8 @@ def create_app(config=None):
     @need()
     def anniversary_vote():
         conn = db()
-        active = {r["id"] for r in conn.execute("SELECT id FROM anniversary_concepts WHERE active=1")}
+        active = {r["id"] for r in conn.execute(
+            "SELECT id FROM anniversary_concepts WHERE active=1 AND deleted=0")}
         try:
             choices = [int(request.form.get(f"rank_{rank}", 0)) for rank in (1, 2, 3)]
         except ValueError:
@@ -4812,7 +4852,9 @@ def create_app(config=None):
                                outline=load_outline(mass_date) if mass_date else None, status=week_status(mass_date) if mass_date else "", library=song_library(),
                                photos=db().execute("SELECT id, filename, title FROM photos ORDER BY id DESC LIMIT 60").fetchall() if mass_date else [], selected=saved_graphics(mass_date) if mass_date else [])
 
-    app.jinja_env.filters["rolename"] = lambda r: "Choir Director" if r == "choir" else str(r).capitalize()
+    app.jinja_env.filters["rolename"] = lambda r: {
+        "choir": "Choir Director", "anniversary": "Anniversary User"
+    }.get(r, str(r).capitalize())
 
     @app.route("/slides/year")
     @need()
@@ -6006,12 +6048,14 @@ def create_app(config=None):
         conn = db()
         if request.method == "POST":
             action = request.form.get("action")
-            admin_actions = ("add_concept", "save_concept", "results_visibility", "add_team",
+            admin_actions = ("add_concept", "save_concept", "delete_concept", "results_visibility", "add_team",
                              "save_team", "add_team_member", "save_team_member", "delete_team_member",
                              "add_volunteer_slot", "save_volunteer_slot", "save_shift_signup",
                              "delete_shift_signup", "import_parishioners", "save_parishioner",
                              "add_ministry", "save_ministry", "add_ministry_idea",
-                             "save_ministry_idea", "delete_ministry_idea")
+                             "save_ministry_idea", "delete_ministry_idea",
+                             "approve_anniversary_user", "deactivate_anniversary_user",
+                             "delete_anniversary_user")
             if action in admin_actions and g.user["role"] != "admin":
                 abort(403)
             if action in ("add_event", "save_event"):
@@ -6078,7 +6122,8 @@ def create_app(config=None):
                         flash("Anniversary concept added and opened for voting.", "ok")
             elif action == "save_concept":
                 concept_id = int(request.form.get("concept_id", 0))
-                concept = conn.execute("SELECT * FROM anniversary_concepts WHERE id=?", (concept_id,)).fetchone()
+                concept = conn.execute("""SELECT * FROM anniversary_concepts
+                    WHERE id=? AND deleted=0""", (concept_id,)).fetchone()
                 if not concept:
                     abort(404)
                 title = request.form.get("title", "").strip()[:120]
@@ -6096,6 +6141,25 @@ def create_app(config=None):
                                   1 if request.form.get("active") else 0, position, concept_id))
                     conn.commit()
                     flash("Anniversary concept saved.", "ok")
+            elif action == "delete_concept":
+                concept_id = int(request.form.get("concept_id", 0))
+                concept = conn.execute("""SELECT * FROM anniversary_concepts
+                    WHERE id=? AND deleted=0""", (concept_id,)).fetchone()
+                if not concept:
+                    abort(404)
+                if not concept["is_static"]:
+                    image_path = os.path.join(app.config["UPLOAD_DIR"], os.path.basename(concept["image"]))
+                    if os.path.exists(image_path):
+                        try:
+                            os.remove(image_path)
+                        except OSError:
+                            flash("The graphic could not be deleted from storage. Please try again.", "error")
+                            return redirect(url_for("anniversary_admin"))
+                conn.execute("""DELETE FROM anniversary_votes WHERE user_id IN
+                    (SELECT user_id FROM anniversary_votes WHERE concept_id=?)""", (concept_id,))
+                conn.execute("UPDATE anniversary_concepts SET active=0, deleted=1 WHERE id=?", (concept_id,))
+                conn.commit()
+                flash("Anniversary graphic deleted.", "ok")
             elif action == "results_visibility":
                 visible = "1" if request.form.get("public") else "0"
                 conn.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('anniversary_results_public',?)", (visible,))
@@ -6400,6 +6464,27 @@ def create_app(config=None):
                              (int(request.form.get("idea_id", 0)),))
                 conn.commit()
                 flash("Ministry idea removed.", "ok")
+            elif action in ("approve_anniversary_user", "deactivate_anniversary_user",
+                            "delete_anniversary_user"):
+                user_id = int(request.form.get("user_id", 0))
+                user = conn.execute("""SELECT * FROM users
+                    WHERE id=? AND role='anniversary'""", (user_id,)).fetchone()
+                if not user:
+                    abort(404)
+                if action == "approve_anniversary_user":
+                    conn.execute("UPDATE users SET active=1 WHERE id=?", (user_id,))
+                    flash(f"{user['display_name']} can now sign in to the anniversary site.", "ok")
+                elif action == "deactivate_anniversary_user":
+                    conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
+                    flash(f"{user['display_name']} can no longer sign in.", "ok")
+                else:
+                    conn.execute("DELETE FROM anniversary_votes WHERE user_id=?", (user_id,))
+                    conn.execute("""UPDATE anniversary_ministry_ideas SET submitted_by=NULL
+                        WHERE submitted_by=?""", (user_id,))
+                    conn.execute("DELETE FROM tokens WHERE user_id=?", (user_id,))
+                    conn.execute("DELETE FROM users WHERE id=?", (user_id,))
+                    flash(f"{user['display_name']} was deleted from the anniversary user base.", "ok")
+                conn.commit()
             else:
                 abort(400)
             return redirect(url_for("anniversary_admin"))
@@ -6411,11 +6496,12 @@ def create_app(config=None):
         rsvps = conn.execute("""SELECT r.*, e.event_date, e.title AS event_title
             FROM anniversary_rsvps r JOIN anniversary_events e ON e.id=r.event_id
             ORDER BY e.event_date, r.created DESC, r.id DESC""").fetchall()
-        concepts = results = teams = team_members = volunteer_slots = shift_signups = parishioners = ministries = ministry_ideas = []
+        concepts = results = teams = team_members = volunteer_slots = shift_signups = parishioners = ministries = ministry_ideas = anniversary_users = []
         results_public = False
         ballot_count = 0
         if g.user["role"] == "admin":
-            concepts = conn.execute("SELECT * FROM anniversary_concepts ORDER BY position, id").fetchall()
+            concepts = conn.execute("""SELECT * FROM anniversary_concepts
+                WHERE deleted=0 ORDER BY position, id""").fetchall()
             results = anniversary_vote_results(conn)
             ballot_count = conn.execute("SELECT COUNT(DISTINCT user_id) FROM anniversary_votes").fetchone()[0]
             row = conn.execute("SELECT v FROM meta WHERE k='anniversary_results_public'").fetchone()
@@ -6451,11 +6537,17 @@ def create_app(config=None):
                 FROM anniversary_ministry_ideas i JOIN anniversary_ministries m ON m.id=i.ministry_id
                 ORDER BY CASE i.status WHEN 'pending' THEN 0 WHEN 'published' THEN 1 ELSE 2 END,
                 m.position, m.name, i.created, i.id""").fetchall()
+            anniversary_users = conn.execute("""SELECT u.*,
+                (SELECT COUNT(*) FROM anniversary_votes v WHERE v.user_id=u.id) AS vote_count,
+                (SELECT COUNT(*) FROM anniversary_ministry_ideas i WHERE i.submitted_by=u.id) AS idea_count
+                FROM users u WHERE u.role='anniversary'
+                ORDER BY u.active, u.display_name, u.username""").fetchall()
         return render_template("anniversary_admin.html", events=events, rsvps=rsvps, concepts=concepts,
                                results=results, results_public=results_public, ballot_count=ballot_count,
                                teams=teams, team_members=team_members, volunteer_slots=volunteer_slots,
                                shift_signups=shift_signups, parishioners=parishioners,
-                               ministries=ministries, ministry_ideas=ministry_ideas)
+                               ministries=ministries, ministry_ideas=ministry_ideas,
+                               anniversary_users=anniversary_users)
 
     @app.route("/admin/users", methods=["GET", "POST"])
     @need("admin", "editor")

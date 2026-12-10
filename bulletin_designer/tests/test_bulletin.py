@@ -165,6 +165,7 @@ def test_anniversary_admin_can_upload_and_manage_concepts(app):
     assert "Concept 4" in graphics.text
     image_path = re.search(r'src="(/65th-anniversary/concepts/\d+/image)"', graphics.text).group(1)
     assert app.test_client().get(image_path).status_code == 200
+    concept_id = re.search(r"/concepts/(\d+)/image", image_path).group(1)
 
     editor = register_user(app, admin, "anniversary-editor@example.org", "editor")
     denied = editor.post("/admin/anniversary", data={
@@ -173,6 +174,32 @@ def test_anniversary_admin_can_upload_and_manage_concepts(app):
         "csrf": tok(editor, "/admin/anniversary"),
     }, content_type="multipart/form-data")
     assert denied.status_code == 403
+
+    voter = register_user(app, admin, "graphic-voter@example.org", "viewer")
+    voter.post("/65th-anniversary/vote", data={
+        "rank_1": concept_id, "rank_2": "1", "rank_3": "2",
+        "csrf": tok(voter, "/65th-anniversary/graphics"),
+    })
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    image_name = conn.execute("SELECT image FROM anniversary_concepts WHERE id=?", (concept_id,)).fetchone()[0]
+    assert conn.execute("SELECT COUNT(*) FROM anniversary_votes").fetchone()[0] == 3
+    conn.close()
+    assert os.path.exists(os.path.join(app.config["UPLOAD_DIR"], image_name))
+
+    deleted = admin.post("/admin/anniversary", data={
+        "action": "delete_concept", "concept_id": concept_id,
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, follow_redirects=True)
+    assert "Anniversary graphic deleted" in deleted.text
+    assert "Concept 4" not in deleted.text
+    assert "Concept 4" not in app.test_client().get("/65th-anniversary/graphics").text
+    assert app.test_client().get(image_path).status_code == 404
+    assert not os.path.exists(os.path.join(app.config["UPLOAD_DIR"], image_name))
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("SELECT COUNT(*) FROM anniversary_votes").fetchone()[0] == 0
+    assert conn.execute("SELECT deleted FROM anniversary_concepts WHERE id=?", (concept_id,)).fetchone()[0] == 1
+    conn.close()
 
 
 def test_anniversary_ranked_voting_is_private_until_admin_publishes(app):
@@ -384,6 +411,45 @@ def test_anniversary_ministry_ideas_require_admin_publication(app):
     }, follow_redirects=True)
     assert "Anniversary ministry added" in added.text
     assert "Additional Ministry" in app.test_client().get("/65th-anniversary/ministries").text
+
+
+def test_anniversary_user_base_requires_admin_approval_and_limits_access(app):
+    applicant = app.test_client()
+    requested = applicant.post("/65th-anniversary/register", data={
+        "display_name": "Anniversary Participant", "email": "participant@example.org",
+        "password": "participant-password", "again": "participant-password",
+        "csrf": tok(applicant, "/65th-anniversary/register"),
+    }, follow_redirects=True)
+    assert "account request was received" in requested.text
+    pending_login = login(applicant, "participant@example.org", "participant-password")
+    assert "awaiting administrator approval" in pending_login.text
+
+    admin = setup_admin(app)
+    review = admin.get("/admin/anniversary")
+    assert "Anniversary Participant" in review.text
+    assert "Awaiting approval / inactive" in review.text
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    user_id = conn.execute("SELECT id FROM users WHERE username='participant@example.org'").fetchone()[0]
+    conn.close()
+    approved = admin.post("/admin/anniversary", data={
+        "action": "approve_anniversary_user", "user_id": str(user_id),
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, follow_redirects=True)
+    assert "can now sign in" in approved.text
+
+    member = app.test_client()
+    signed_in = login(member, "participant@example.org", "participant-password")
+    assert signed_in.request.path == "/65th-anniversary"
+    assert member.get("/", follow_redirects=True).request.path == "/65th-anniversary"
+    assert member.get("/admin/anniversary").status_code == 403
+    assert member.get("/admin/users").status_code == 403
+    ballot = member.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": tok(member, "/65th-anniversary/graphics"),
+    }, follow_redirects=True)
+    assert "top three choices have been saved" in ballot.text
+    assert "My Account" in member.get("/65th-anniversary").text
 
 
 def create_bulletin(c, day="2026-10-25"):

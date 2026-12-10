@@ -672,6 +672,7 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
   border-radius: 14px; background: #fff; box-shadow: 0 5px 18px rgba(6,43,79,.1); scroll-margin-top: 6em; }
 .anniversary-vote-result { border-width: 4px; background: var(--ann-cream); }
 .anniversary-vote .eyebrow, .anniversary-vote-result .eyebrow { color: var(--ann-blue); }
+.anniversary-account-form form { max-width: 36em; }
 .anniversary-ballot { display: grid; max-width: 44em; grid-template-columns: minmax(8em, auto) minmax(12em, 1fr);
   gap: .8em 1em; align-items: center; }
 .anniversary-ballot label { margin: 0; color: var(--ann-navy); font-weight: bold; }
