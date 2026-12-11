@@ -6565,11 +6565,13 @@ def create_app(config=None):
                                 member_id = cell(row, "member_duid")[:80]
                                 first_name = cell(row, "member_first")[:120]
                                 last_name = cell(row, "member_last")[:120]
-                                if not family_id or not member_id or not (first_name or last_name):
+                                if not family_id or not member_id:
                                     skipped += 1
                                     continue
-                                if not first_name:
+                                if not first_name and last_name:
                                     first_name, last_name = last_name, ""
+                                elif not first_name:
+                                    first_name = "Unnamed member"
                                 email = cell(row, "member_e-mail", "member_e_mail", "member_email").lower()[:200]
                                 home_phone = normalized_anniversary_phone(cell(row, "home_phone"))[:20]
                                 mobile_phone = normalized_anniversary_phone(cell(row, "mobile_phone"))[:20]

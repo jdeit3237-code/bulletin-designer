@@ -521,13 +521,14 @@ def test_anniversary_member_directory_defaults_to_no_access_and_grants_user(app)
         "Member E-Mail,Member Status,Member Type,Family DUID,Home Phone,Mobile Phone\n"
         "Member,Alex,Member,M-100,Yes,Active,alex.member@example.org,Active,Head,F-100,555-111-0000,\n"
         "Lastname,,Lastname,M-101,Yes,Active,,Active,Adult,F-101,555-222-0000,\n"
+        ",,Unknown,M-102,Yes,Active,,Active,Adult,F-102,555-333-0000,\n"
     ).encode()
     imported = admin.post("/admin/anniversary", data={
         "action": "import_parishioners", "replace": "1",
         "parishioner_csv": (io.BytesIO(csv_data), "MemberList.csv"),
         "csrf": tok(admin, "/admin/anniversary"),
     }, content_type="multipart/form-data", follow_redirects=True)
-    assert "2 members added" in imported.text
+    assert "3 members added" in imported.text
 
     import sqlite3
     conn = sqlite3.connect(app.config["DATABASE"])
@@ -536,8 +537,11 @@ def test_anniversary_member_directory_defaults_to_no_access_and_grants_user(app)
         WHERE external_member_id='M-100'""").fetchone()
     unnamed = conn.execute("""SELECT id, first_name, last_name FROM anniversary_family_members
         WHERE external_member_id='M-101'""").fetchone()
+    fully_unnamed = conn.execute("""SELECT first_name, last_name FROM anniversary_family_members
+        WHERE external_member_id='M-102'""").fetchone()
     assert alex["access_level"] == "none" and alex["user_id"] is None
     assert (unnamed["first_name"], unnamed["last_name"]) == ("Lastname", "")
+    assert tuple(fully_unnamed) == ("Unnamed member", "")
     conn.close()
 
     search_path = "/65th-anniversary/admin/users?member_search=Alex"
