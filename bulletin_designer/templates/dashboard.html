@@ -1,14 +1,6 @@
 {% extends "base.html" %}{% block title %}Bulletins{% endblock %}
 {% block content %}
 <h1>Weekly bulletins</h1>
-<section class="anniversary-callout" aria-labelledby="anniversary-callout-title">
-  <div>
-    <p class="eyebrow">Parish celebration</p>
-    <h2 id="anniversary-callout-title">St. Peter 65th Anniversary</h2>
-    <p>The public anniversary site includes events, priority RSVPs, teams, volunteer projects, logo voting, and history.</p>
-  </div>
-  <p><a class="btn" href="{{ url_for('anniversary') }}">View anniversary page</a>{% if g.user.role in ('admin','editor') %} <a class="btn secondary" href="{{ url_for('anniversary_admin') }}">Manage anniversary</a>{% endif %}</p>
-</section>
 {% if g.user.role in ('admin','editor') %}
 <form method="post" action="{{ url_for('new_bulletin') }}">
   <input type="hidden" name="csrf" value="{{ csrf() }}">
@@ -38,4 +30,5 @@
   {% else %}<tr><td colspan="3">No bulletins yet.</td></tr>{% endfor %}
   </tbody>
 </table>
+<p><a href="{{ url_for('anniversary') }}">Visit the 65th Anniversary page</a></p>
 {% endblock %}

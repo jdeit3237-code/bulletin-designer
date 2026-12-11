@@ -117,7 +117,10 @@ def test_anniversary_header_does_not_replace_bulletin_header(app):
     dashboard = admin.get("/").text
     assert 'class="site"' in dashboard
     assert 'class="anniversary-header"' not in dashboard
-    assert 'href="/65th-anniversary/admin"' in dashboard
+    assert "Parish celebration" not in dashboard
+    assert "Manage anniversary" not in dashboard
+    assert dashboard.count('href="/65th-anniversary"') == 1
+    assert dashboard.index("All bulletins") < dashboard.index("Visit the 65th Anniversary page")
 
 
 def test_anniversary_rsvp_validates_and_is_visible_to_admin(app):

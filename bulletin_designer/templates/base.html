@@ -12,8 +12,7 @@
 {% block site_header %}
 <header class="site" role="banner">
   <nav aria-label="Main">
-    <a class="brand" href="{{ url_for('dashboard') if g.user else url_for('anniversary') }}"><img src="{{ url_for('static', filename='logo-white.png') }}" alt="St. Peter the Fisherman Catholic Parish"></a>
-    <a href="{{ url_for('anniversary') }}">65th Anniversary</a>
+    <a class="brand" href="{{ url_for('dashboard') if g.user else url_for('login') }}"><img src="{{ url_for('static', filename='logo-white.png') }}" alt="St. Peter the Fisherman Catholic Parish"></a>
     {% if g.user %}
       {% if g.user.role == 'anniversary' %}
       <a href="{{ url_for('anniversary_graphics') }}">Graphics voting</a>
@@ -21,7 +20,7 @@
       <a href="{{ url_for('password') }}">My account</a>
       {% elif g.user.role == 'choir' %}<a href="{{ url_for('choir_find') }}">Choir music</a>{% else %}
       <a href="{{ url_for('dashboard') }}">Bulletins</a>
-      {% if g.user.role in ('admin','editor') %}<a href="{{ url_for('anniversary_admin') }}">Anniversary RSVPs</a><a href="{{ url_for('users') }}">Users</a>{% endif %}{% if g.user.role == 'admin' %}<a href="{{ url_for('sections_admin') }}">Sections</a>{% endif %}
+      {% if g.user.role in ('admin','editor') %}<a href="{{ url_for('users') }}">Users</a>{% endif %}{% if g.user.role == 'admin' %}<a href="{{ url_for('sections_admin') }}">Sections</a>{% endif %}
       {% if has_area('library') %}<a href="{{ url_for('library') }}">Photo library</a>{% endif %}
       {% if has_area('browse') %}<a href="{{ url_for('library_browse') }}">Browse photos</a>{% endif %}
       {% if has_area('ads') %}<a href="{{ url_for('ads') }}">Advertisements</a>{% endif %}
