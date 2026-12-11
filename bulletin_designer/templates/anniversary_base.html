@@ -14,6 +14,9 @@
       <a href="{{ url_for('anniversary_ministries') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_ministries', 'anniversary_ministry_idea') }}>Ministries</a>
       <a href="{{ url_for('anniversary_graphics') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_graphics' }}>Graphics</a>
       <a href="{{ url_for('anniversary_history') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_history' }}>History &amp; Photos</a>
+      {% if g.user and g.user.role in ('admin', 'editor') %}
+      <a href="{{ url_for('anniversary_admin') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_admin' }}>Admin</a>
+      {% endif %}
       {% if g.user and g.user.role == 'anniversary' %}
       <a class="back-to-bulletin" href="{{ url_for('password') }}">My Account</a>
       {% else %}

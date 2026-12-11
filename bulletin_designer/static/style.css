@@ -713,6 +713,17 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
   padding: 1em; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
 .anniversary-parishioner-admin { display: grid; grid-template-columns: repeat(auto-fit, minmax(20em, 1fr)); gap: 1em; margin-bottom: 2.5em; }
 .anniversary-parishioner-admin form { padding: 1em; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
+.anniversary-member-search { display: flex; flex-wrap: wrap; align-items: end; gap: .7em; margin-bottom: 1em; }
+.anniversary-member-search label { flex-basis: 100%; }
+.anniversary-member-search input { flex: 1 1 20em; margin: 0; }
+.anniversary-member-assignment { display: grid; gap: .35em; margin: .45em 0; min-width: 13em; }
+.anniversary-member-assignment select { margin: 0; }
+.anniversary-admin-nav { display: flex; flex-wrap: wrap; gap: .5em; margin: 1em 0 1.5em; }
+.anniversary-admin-nav a { padding: .55em .8em; border: 1px solid var(--line); border-radius: 999px; text-decoration: none; background: #fff; }
+.anniversary-admin-nav a[aria-current="page"] { color: #fff; background: var(--anniversary-blue, #123b70); border-color: var(--anniversary-blue, #123b70); }
+.anniversary-admin-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(14em, 1fr)); gap: 1em; margin: 1.5em 0; }
+.anniversary-admin-cards a { display: grid; gap: .45em; min-height: 7em; padding: 1.1em; border: 2px solid var(--anniversary-gold, #c99a2e); border-radius: 10px; text-decoration: none; background: #fff; }
+.anniversary-admin-cards span { color: var(--muted); }
 .anniversary-idea-admin { display: grid; grid-template-columns: repeat(auto-fit, minmax(20em, 1fr)); gap: 1em; margin-bottom: 2.5em; }
 .anniversary-idea-admin form { padding: 1em; border: 2px solid var(--line); border-radius: 8px; background: #fff; }
 .anniversary-idea-admin form.pending { border-color: #b27800; background: #fff9e6; }

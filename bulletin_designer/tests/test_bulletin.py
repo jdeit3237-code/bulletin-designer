@@ -101,9 +101,23 @@ def test_anniversary_header_does_not_replace_bulletin_header(app):
     public = app.test_client()
     assert 'class="anniversary-header"' in public.get("/65th-anniversary/history").text
     admin = setup_admin(app)
+    anniversary_admin = admin.get("/65th-anniversary/admin")
+    assert anniversary_admin.status_code == 200
+    assert 'class="anniversary-header"' in anniversary_admin.text
+    assert 'aria-current=page' in anniversary_admin.text
+    assert "Users &amp; Members" in anniversary_admin.text
+    users_admin = admin.get("/65th-anniversary/admin/users")
+    assert "Member access directory" in users_admin.text
+    assert "<h2>Events</h2>" not in users_admin.text
+    events_admin = admin.get("/65th-anniversary/admin/events")
+    assert "<h2>Events</h2>" in events_admin.text
+    assert "Member access directory" not in events_admin.text
+    assert "Teams, assigned members" in admin.get("/65th-anniversary/admin/volunteers").text
+    assert "Logo concepts and private voting results" in admin.get("/65th-anniversary/admin/graphics").text
     dashboard = admin.get("/").text
     assert 'class="site"' in dashboard
     assert 'class="anniversary-header"' not in dashboard
+    assert 'href="/65th-anniversary/admin"' in dashboard
 
 
 def test_anniversary_rsvp_validates_and_is_visible_to_admin(app):
@@ -498,6 +512,123 @@ def test_anniversary_ministry_ideas_require_admin_publication(app):
     }, follow_redirects=True)
     assert "Anniversary ministry added" in added.text
     assert "Additional Ministry" in app.test_client().get("/65th-anniversary/ministries").text
+
+
+def test_anniversary_member_directory_defaults_to_no_access_and_grants_user(app):
+    admin = setup_admin(app)
+    csv_data = (
+        "Member Last,Member First,Family Last Name,Member DUID,Registered,Family Group,"
+        "Member E-Mail,Member Status,Member Type,Family DUID,Home Phone,Mobile Phone\n"
+        "Member,Alex,Member,M-100,Yes,Active,alex.member@example.org,Active,Head,F-100,555-111-0000,\n"
+        "Lastname,,Lastname,M-101,Yes,Active,,Active,Adult,F-101,555-222-0000,\n"
+    ).encode()
+    imported = admin.post("/admin/anniversary", data={
+        "action": "import_parishioners", "replace": "1",
+        "parishioner_csv": (io.BytesIO(csv_data), "MemberList.csv"),
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "2 members added" in imported.text
+
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.row_factory = sqlite3.Row
+    alex = conn.execute("""SELECT * FROM anniversary_family_members
+        WHERE external_member_id='M-100'""").fetchone()
+    unnamed = conn.execute("""SELECT id, first_name, last_name FROM anniversary_family_members
+        WHERE external_member_id='M-101'""").fetchone()
+    assert alex["access_level"] == "none" and alex["user_id"] is None
+    assert (unnamed["first_name"], unnamed["last_name"]) == ("Lastname", "")
+    conn.close()
+
+    search_path = "/65th-anniversary/admin/users?member_search=Alex"
+    search = admin.get(search_path)
+    assert "Alex Member" in search.text
+    assert "No access" in search.text
+    assert f'name="member_id" value="{unnamed["id"]}"' not in search.text
+
+    admin.post("/admin/anniversary", data={
+        "action": "add_team", "name": "Hospitality Ministry",
+        "description": "Volunteer ministry", "csrf": tok(admin, "/admin/anniversary"),
+    })
+    admin.post("/admin/anniversary", data={
+        "action": "add_volunteer_slot", "team_id": "1", "title": "Welcome event",
+        "shift_date": "2027-01-12", "start_time": "", "end_time": "",
+        "volunteer_hours": "2", "capacity": "2", "description": "",
+        "csrf": tok(admin, "/admin/anniversary"),
+    })
+    assigned_team = admin.post("/admin/anniversary", data={
+        "action": "assign_family_member_team", "member_id": str(alex["id"]),
+        "team_id": "1", "member_search": "Alex", "csrf": tok(admin, search_path),
+    }, follow_redirects=True)
+    assert "Alex Member was added to Hospitality Ministry" in assigned_team.text
+    assigned_event = admin.post("/admin/anniversary", data={
+        "action": "assign_family_member_slot", "member_id": str(alex["id"]),
+        "slot_id": "1", "member_search": "Alex", "csrf": tok(admin, search_path),
+    }, follow_redirects=True)
+    assert "Alex Member was added to Welcome event" in assigned_event.text
+    assert "<strong>Ministry/team:</strong> Hospitality Ministry" in assigned_event.text
+    assert "<strong>Event:</strong> Welcome event" in assigned_event.text
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT status, family_member_id FROM anniversary_team_members
+        WHERE team_id=1""").fetchone() == ("approved", alex["id"])
+    assert conn.execute("""SELECT status, family_member_id FROM anniversary_shift_signups
+        WHERE slot_id=1""").fetchone() == ("approved", alex["id"])
+    conn.close()
+    duplicate = admin.post("/admin/anniversary", data={
+        "action": "assign_family_member_team", "member_id": str(alex["id"]),
+        "team_id": "1", "member_search": "Alex", "csrf": tok(admin, search_path),
+    }, follow_redirects=True)
+    assert "already assigned to Hospitality Ministry" in duplicate.text
+
+    editor = register_user(app, admin, "member-editor@example.org", "editor")
+    denied = editor.post("/admin/anniversary", data={
+        "action": "set_member_access", "member_id": str(alex["id"]),
+        "access_level": "anniversary", "account_email": "alex.member@example.org",
+        "member_search": "Alex", "csrf": tok(editor, "/admin/anniversary"),
+    })
+    assert denied.status_code == 403
+
+    granted = admin.post("/admin/anniversary", data={
+        "action": "set_member_access", "member_id": str(alex["id"]),
+        "access_level": "anniversary", "account_email": "alex.member@example.org",
+        "member_search": "Alex", "csrf": tok(admin, search_path),
+    }, follow_redirects=True)
+    assert "Anniversary access granted" in granted.text
+    assert "registration pending" in granted.text
+    assert "anniversary account" in app.outbox[-1][1].lower()
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    linked = conn.execute("""SELECT m.access_level, u.role, u.active, u.must_reset
+        FROM anniversary_family_members m JOIN users u ON u.id=m.user_id
+        WHERE m.id=?""", (alex["id"],)).fetchone()
+    assert linked == ("anniversary", "anniversary", 1, 1)
+    conn.close()
+
+    removed = admin.post("/admin/anniversary", data={
+        "action": "set_member_access", "member_id": str(alex["id"]),
+        "access_level": "none", "account_email": "alex.member@example.org",
+        "member_search": "Alex", "csrf": tok(admin, search_path),
+    }, follow_redirects=True)
+    assert "now has no anniversary sign-in access" in removed.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT m.access_level, u.active
+        FROM anniversary_family_members m JOIN users u ON u.id=m.user_id
+        WHERE m.id=?""", (alex["id"],)).fetchone() == ("none", 0)
+    conn.close()
+
+    conflict = admin.post("/admin/anniversary", data={
+        "action": "set_member_access", "member_id": str(unnamed["id"]),
+        "access_level": "anniversary", "account_email": "member-editor@example.org",
+        "member_search": "Alex", "csrf": tok(admin, search_path),
+    }, follow_redirects=True)
+    assert "already belongs to a Bulletin account" in conflict.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("SELECT role, active FROM users WHERE email=?",
+                        ("member-editor@example.org",)).fetchone() == ("editor", 1)
+    assert conn.execute("SELECT access_level FROM anniversary_family_members WHERE id=?",
+                        (unnamed["id"],)).fetchone()[0] == "none"
+    conn.close()
 
 
 def test_anniversary_user_base_requires_admin_approval_and_limits_access(app):
