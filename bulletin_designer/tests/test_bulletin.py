@@ -232,6 +232,106 @@ def test_anniversary_admin_can_upload_and_manage_concepts(app):
     conn.close()
 
 
+def test_anniversary_admin_can_import_history_photos_and_stories(app):
+    import sqlite3
+    import zipfile
+
+    from reportlab.pdfgen import canvas
+
+    admin = setup_admin(app)
+    history_admin = "/65th-anniversary/admin/history"
+    page = admin.get(history_admin)
+    assert page.status_code == 200
+    assert "Import historical photos" in page.text
+    assert "Write a story manually" in page.text
+    assert "Import a PDF or Word document" in page.text
+
+    imported_photos = admin.post(history_admin, data={
+        "action": "import_history_photos",
+        "source": "Parish archive",
+        "history_photos": [
+            (_card(1200, 800, "navy"), "first-photo.png"),
+            (_card(800, 1200, "gold"), "second-photo.png"),
+        ],
+        "csrf": tok(admin, history_admin),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "Imported 2 historical photos" in imported_photos.text
+    assert "Private draft" in imported_photos.text
+    assert "First Photo" in imported_photos.text
+    assert "First Photo" not in app.test_client().get("/65th-anniversary/history").text
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    photo_rows = conn.execute("""SELECT id, filename FROM anniversary_history_photos
+        ORDER BY id""").fetchall()
+    conn.close()
+    assert len(photo_rows) == 2
+    first_photo_id, first_filename = photo_rows[0]
+    second_photo_id, second_filename = photo_rows[1]
+    assert os.path.exists(os.path.join(app.config["UPLOAD_DIR"], first_filename))
+    assert app.test_client().get(f"/65th-anniversary/history/photos/{first_photo_id}").status_code == 404
+    assert admin.get(f"/65th-anniversary/history/photos/{first_photo_id}").status_code == 200
+
+    published_photo = admin.post(history_admin, data={
+        "action": "save_history_photo", "photo_id": str(first_photo_id),
+        "title": "Parish gathering", "alt": "Parishioners gathered outside the church",
+        "caption": "A verified parish gathering.", "photo_date": "1985-04-14",
+        "source": "Parish archive", "position": "2", "published": "1",
+        "csrf": tok(admin, history_admin),
+    }, follow_redirects=True)
+    assert "Historical photo saved" in published_photo.text
+    public_history = app.test_client().get("/65th-anniversary/history")
+    assert "Parish gathering" in public_history.text
+    assert "Sunday, April 14, 1985" in public_history.text
+    assert "A verified parish gathering." in public_history.text
+    assert app.test_client().get(f"/65th-anniversary/history/photos/{first_photo_id}").status_code == 200
+
+    manual_story = admin.post(history_admin, data={
+        "action": "add_history_story", "title": "A parish milestone",
+        "body": "Verified first paragraph.\n\nVerified second paragraph.",
+        "story_date": "1990-06-01", "source": "Parish records", "published": "1",
+        "csrf": tok(admin, history_admin),
+    }, follow_redirects=True)
+    assert "Historical story added" in manual_story.text
+    public_history = app.test_client().get("/65th-anniversary/history")
+    assert "A parish milestone" in public_history.text
+    assert "Verified first paragraph." in public_history.text
+    assert "Friday, June 1, 1990" in public_history.text
+
+    pdf = io.BytesIO()
+    pdf_canvas = canvas.Canvas(pdf)
+    pdf_canvas.drawString(72, 720, "Imported PDF history story text")
+    pdf_canvas.save()
+    pdf.seek(0)
+    imported_pdf = admin.post(history_admin, data={
+        "action": "import_history_story", "story_document": (pdf, "parish-history.pdf"),
+        "source": "Anniversary committee", "csrf": tok(admin, history_admin),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "Story text imported as a private draft" in imported_pdf.text
+    assert "Imported PDF history story text" in imported_pdf.text
+    assert "Imported PDF history story text" not in app.test_client().get("/65th-anniversary/history").text
+
+    docx = io.BytesIO()
+    with zipfile.ZipFile(docx, "w") as archive:
+        archive.writestr("word/document.xml", """<?xml version="1.0" encoding="UTF-8"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:body><w:p><w:r><w:t>Imported Word history story text</w:t></w:r></w:p></w:body>
+            </w:document>""")
+    docx.seek(0)
+    imported_word = admin.post(history_admin, data={
+        "action": "import_history_story", "story_document": (docx, "anniversary-memories.docx"),
+        "source": "", "csrf": tok(admin, history_admin),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "Story text imported as a private draft" in imported_word.text
+    assert "Imported Word history story text" in imported_word.text
+
+    deleted = admin.post(history_admin, data={
+        "action": "delete_history_photo", "photo_id": str(second_photo_id),
+        "csrf": tok(admin, history_admin),
+    }, follow_redirects=True)
+    assert "Historical photo deleted" in deleted.text
+    assert not os.path.exists(os.path.join(app.config["UPLOAD_DIR"], second_filename))
+
+
 def test_anniversary_ranked_voting_is_private_until_admin_publishes(app):
     admin = setup_admin(app)
     first = register_user(app, admin, "voter-one@example.org", "viewer",

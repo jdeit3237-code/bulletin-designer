@@ -1,7 +1,7 @@
 {% extends "anniversary_base.html" %}{% block title %}Anniversary administration{% endblock %}
 {% block content %}
 <h1>65th Anniversary administration</h1>
-<p>Choose an area to manage anniversary members, volunteers, events, RSVPs, graphics, and ministries.</p>
+<p>Choose an area to manage anniversary members, volunteers, events, RSVPs, graphics, history stories and photos, and ministries.</p>
 <nav class="anniversary-admin-nav" aria-label="Anniversary administration">
   <a href="{{ url_for('anniversary_admin') }}" {{ 'aria-current=page' if admin_section == 'overview' }}>Overview</a>
   {% if g.user.role == 'admin' %}
@@ -12,6 +12,7 @@
   <a href="{{ url_for('anniversary_admin', section='volunteers') }}" {{ 'aria-current=page' if admin_section == 'volunteers' }}>Volunteers</a>
   <a href="{{ url_for('anniversary_admin', section='ministries') }}" {{ 'aria-current=page' if admin_section == 'ministries' }}>Ministries</a>
   <a href="{{ url_for('anniversary_admin', section='graphics') }}" {{ 'aria-current=page' if admin_section == 'graphics' }}>Graphics</a>
+  <a href="{{ url_for('anniversary_admin', section='history') }}" {{ 'aria-current=page' if admin_section == 'history' }}>History Content</a>
   {% endif %}
 </nav>
 
@@ -25,6 +26,7 @@
   <a href="{{ url_for('anniversary_admin', section='volunteers') }}"><strong>Volunteers</strong><span>Manage teams, projects, rosters, and signup requests.</span></a>
   <a href="{{ url_for('anniversary_admin', section='ministries') }}"><strong>Ministries</strong><span>Manage ministry categories and submitted ideas.</span></a>
   <a href="{{ url_for('anniversary_admin', section='graphics') }}"><strong>Graphics</strong><span>Manage logo concepts, voting, and published results.</span></a>
+  <a href="{{ url_for('anniversary_admin', section='history') }}"><strong>History Content</strong><span>Add or import stories and photographs, verify details, and publish the History page.</span></a>
   {% endif %}
 </div>
 {% endif %}
@@ -136,6 +138,126 @@
   <label><input name="public" type="checkbox" value="1" {{ 'checked' if results_public }}> Publish the current top selection on the public Graphics page</label>
   <p><button class="btn">Save result visibility</button></p>
 </form>
+{% endif %}
+
+{% if g.user.role == 'admin' and admin_section in ('history', 'all') %}
+<h2>Historical stories</h2>
+<p>Add a story manually or import editable text from a PDF or Microsoft Word document. Imported stories remain private until reviewed and published.</p>
+<div class="history-story-import">
+  <details class="admin-add-event" open>
+    <summary>Write a story manually</summary>
+    <form method="post">
+      <input type="hidden" name="csrf" value="{{ csrf() }}">
+      <input type="hidden" name="action" value="add_history_story">
+      <label for="new-story-title">Story title</label>
+      <input id="new-story-title" name="title" type="text" maxlength="200" required>
+      <label for="new-story-body">Story text</label>
+      <textarea id="new-story-body" name="body" rows="12" required></textarea>
+      <label for="new-story-date">Date represented by the story (optional)</label>
+      <input id="new-story-date" name="story_date" type="date">
+      <label for="new-story-source">Source or credit (optional)</label>
+      <input id="new-story-source" name="source" type="text" maxlength="500">
+      <label><input name="published" type="checkbox" value="1"> Publish immediately</label>
+      <p><button class="btn">Add story</button></p>
+    </form>
+  </details>
+  <details class="admin-add-event" open>
+    <summary>Import a PDF or Word document</summary>
+    <form method="post" enctype="multipart/form-data">
+      <input type="hidden" name="csrf" value="{{ csrf() }}">
+      <input type="hidden" name="action" value="import_history_story">
+      <label for="story-document">Story document</label>
+      <input id="story-document" name="story_document" type="file"
+        accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required>
+      <p class="small">Text is extracted into an editable private draft. Text-based PDFs work best; scanned pages must be converted with OCR first.</p>
+      <label for="imported-story-source">Source or credit (optional)</label>
+      <input id="imported-story-source" name="source" type="text" maxlength="500">
+      <p><button class="btn">Import story text</button></p>
+    </form>
+  </details>
+</div>
+
+<div class="anniversary-story-admin">
+{% for story in history_stories %}
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="story_id" value="{{ story.id }}">
+    <p class="small">{{ 'Published' if story.published else 'Private draft' }} · Added by {{ story.uploaded_by }} on {{ story.created[:10] }}{% if story.imported_from %} · Imported from {{ story.imported_from }}{% endif %}</p>
+    <label for="story-title-{{ story.id }}">Story title</label>
+    <input id="story-title-{{ story.id }}" name="title" type="text" maxlength="200"
+      value="{{ story.title }}" required>
+    <label for="story-body-{{ story.id }}">Story text</label>
+    <textarea id="story-body-{{ story.id }}" name="body" rows="14" required>{{ story.body }}</textarea>
+    <label for="story-date-{{ story.id }}">Date represented by the story (optional)</label>
+    <input id="story-date-{{ story.id }}" name="story_date" type="date" value="{{ story.story_date }}">
+    <label for="story-source-{{ story.id }}">Source or credit (optional)</label>
+    <input id="story-source-{{ story.id }}" name="source" type="text" maxlength="500"
+      value="{{ story.source }}">
+    <label for="story-position-{{ story.id }}">Display order</label>
+    <input id="story-position-{{ story.id }}" name="position" type="number" value="{{ story.position }}">
+    <label><input name="published" type="checkbox" value="1" {{ 'checked' if story.published }}>
+      Publish on the History page</label>
+    <p><button class="btn" name="action" value="save_history_story">Save story</button>
+      <button class="btn danger" name="action" value="delete_history_story"
+        onclick="return confirm('Permanently delete this historical story?');">Delete story</button></p>
+  </form>
+{% else %}
+  <p>No historical stories have been added yet.</p>
+{% endfor %}
+</div>
+
+<h2>Historical photo import</h2>
+<p>Import one or many photographs. New photos remain private until you add meaningful alternative text, verify the details, and publish them.</p>
+<details class="admin-add-event" open>
+  <summary>Import historical photos</summary>
+  <form method="post" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="import_history_photos">
+    <label for="history-photos">Photo files</label>
+    <input id="history-photos" name="history_photos" type="file"
+      accept="image/jpeg,image/png,image/gif,image/webp,image/tiff" multiple required>
+    <p class="small">Choose up to 100 JPG, PNG, GIF, WebP, or TIFF files. Large images are resized for the website, and imported photos are not published automatically.</p>
+    <label for="history-source">Shared source note (optional)</label>
+    <input id="history-source" name="source" type="text" maxlength="500"
+      placeholder="Album, donor, archive, or collection">
+    <p><button class="btn">Import photos</button></p>
+  </form>
+</details>
+
+<div class="anniversary-history-admin">
+{% for photo in history_photos %}
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="photo_id" value="{{ photo.id }}">
+    <img src="{{ url_for('anniversary_history_photo', photo_id=photo.id) }}"
+      alt="{{ photo.alt or photo.title or 'Imported historical photo awaiting description' }}">
+    <p class="small">{{ 'Published' if photo.published else 'Private draft' }} · Imported by {{ photo.uploaded_by }} on {{ photo.created[:10] }}</p>
+    <label for="history-title-{{ photo.id }}">Photo title</label>
+    <input id="history-title-{{ photo.id }}" name="title" type="text" maxlength="160"
+      value="{{ photo.title }}" required>
+    <label for="history-alt-{{ photo.id }}">Alternative text</label>
+    <textarea id="history-alt-{{ photo.id }}" name="alt" maxlength="500" rows="3"
+      placeholder="Describe what is visible for people who cannot see the photo.">{{ photo.alt }}</textarea>
+    <label for="history-caption-{{ photo.id }}">Public caption</label>
+    <textarea id="history-caption-{{ photo.id }}" name="caption" maxlength="2000" rows="4"
+      placeholder="Identify people, place, event, and verified context when known.">{{ photo.caption }}</textarea>
+    <label for="history-date-{{ photo.id }}">Photo date (optional)</label>
+    <input id="history-date-{{ photo.id }}" name="photo_date" type="date" value="{{ photo.photo_date }}">
+    <label for="history-source-{{ photo.id }}">Source or credit (optional)</label>
+    <input id="history-source-{{ photo.id }}" name="source" type="text" maxlength="500"
+      value="{{ photo.source }}">
+    <label for="history-position-{{ photo.id }}">Display order</label>
+    <input id="history-position-{{ photo.id }}" name="position" type="number" value="{{ photo.position }}">
+    <label><input name="published" type="checkbox" value="1" {{ 'checked' if photo.published }}>
+      Publish in the History gallery</label>
+    <p><button class="btn" name="action" value="save_history_photo">Save photo</button>
+      <button class="btn danger" name="action" value="delete_history_photo"
+        onclick="return confirm('Permanently delete this historical photo?');">Delete photo</button></p>
+  </form>
+{% else %}
+  <p>No historical photos have been imported yet.</p>
+{% endfor %}
+</div>
 {% endif %}
 
 {% if g.user.role == 'admin' and admin_section in ('ministries', 'all') %}

@@ -756,6 +756,29 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
   color: var(--ann-navy); border: 3px dashed #9bb6cc; border-radius: 12px; background: #edf5fb; text-align: center; }
 .history-photo-slots span { font: bold 16pt "Helvetica Neue", Arial, sans-serif; }
 .history-photo-slots small { color: #405d75; }
+.history-photo-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18em), 1fr)); gap: 1.25em; }
+.history-photo-gallery figure { overflow: hidden; margin: 0; border: 2px solid var(--ann-line); border-radius: 14px;
+  background: #fff; box-shadow: 0 5px 18px rgba(6,43,79,.12); }
+.history-photo-gallery img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: #e7eef5; }
+.history-photo-gallery figcaption { display: flex; flex-direction: column; gap: .45em; padding: 1em; }
+.history-photo-gallery figcaption strong { color: var(--ann-navy); font: bold 16pt "Helvetica Neue", Arial, sans-serif; }
+.history-photo-gallery figcaption time { color: var(--ann-blue); font-weight: bold; }
+.history-photo-gallery figcaption small { color: #405d75; }
+.anniversary-history-admin { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22em), 1fr)); gap: 1em; }
+.anniversary-history-admin form { padding: 1em; border: 2px solid var(--line); border-radius: 10px; background: #fff; }
+.anniversary-history-admin img { display: block; width: 100%; max-height: 22em; object-fit: contain; background: #e7eef5; }
+.history-story-import { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24em), 1fr)); gap: 1em; }
+.history-story-import .admin-add-event { margin-top: 0; }
+.anniversary-story-admin { display: grid; gap: 1em; margin-bottom: 3em; }
+.anniversary-story-admin form { padding: 1em; border: 2px solid var(--line); border-radius: 10px; background: #fff; }
+.anniversary-story-admin textarea { min-height: 18em; }
+.history-story-list { display: grid; gap: 1.4em; }
+.history-story-list article { padding: clamp(1.2em, 3vw, 2em); border-left: 7px solid var(--ann-gold);
+  border-radius: 0 12px 12px 0; background: #fff; box-shadow: 0 5px 18px rgba(6,43,79,.1); }
+.history-story-list article h3 { margin: 0 0 .25em; font-size: 22pt; }
+.history-story-list article time { color: var(--ann-blue); font-weight: bold; }
+.history-story-body { margin-top: 1em; white-space: pre-line; line-height: 1.65; }
+.history-story-source { margin-bottom: 0; color: #405d75; font-style: italic; }
 .admin-add-event { margin: 1.5em 0 2.5em; padding: 1em; border: 2px solid var(--line); border-radius: 8px; }
 @media (max-width: 900px) {
   .anniversary-header-inner, .anniversary-hero { grid-template-columns: 1fr; }

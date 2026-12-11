@@ -6,24 +6,57 @@
     <h1>Parish History &amp; Historical Photos</h1>
     <p>This page is reserved for verified parish stories, milestones, photographs, dates, and captions. No historical claims will be published until the source material is ready.</p>
   </header>
-  <section class="history-placeholder" aria-labelledby="history-stories">
-    <div>
-      <h2 id="history-stories">Historical stories and milestones</h2>
-      <p>Prepared and verified historical content will appear here in a readable timeline or story format.</p>
+  <section aria-labelledby="history-stories">
+    <h2 id="history-stories">Historical stories and milestones</h2>
+    {% if stories %}
+    <div class="history-story-list">
+      {% for story in stories %}
+      <article>
+        <header>
+          <h3>{{ story.title }}</h3>
+          {% if story.story_date %}<time datetime="{{ story.story_date }}">{{ long_date(story.story_date) }}</time>{% endif %}
+        </header>
+        <div class="history-story-body">{{ story.body }}</div>
+        {% if story.source %}<p class="history-story-source">Source: {{ story.source }}</p>{% endif %}
+      </article>
+      {% endfor %}
     </div>
-    <div class="upload-ready-placeholder">
-      <h2>Content ready for future additions</h2>
-      <p>Dates, source notes, names, and approved copy can be added without changing the anniversary navigation or page structure.</p>
+    {% else %}
+    <div class="history-placeholder">
+      <div>
+        <p>Prepared and verified historical content will appear here in a readable timeline or story format.</p>
+      </div>
+      <div class="upload-ready-placeholder">
+        <h3>Content ready for future additions</h3>
+        <p>Dates, source notes, names, and approved copy can be added without changing the anniversary navigation or page structure.</p>
+      </div>
     </div>
+    {% endif %}
   </section>
   <section class="history-gallery" aria-labelledby="history-gallery-title">
     <h2 id="history-gallery-title">Historical photo gallery</h2>
-    <p>Future photographs will include descriptive alternative text, verified dates when known, and captions that identify people or events accurately.</p>
+    <p>Published photographs include descriptive alternative text, verified dates when known, captions, and available source information.</p>
+    {% if photos %}
+    <div class="history-photo-gallery">
+      {% for photo in photos %}
+      <figure>
+        <img src="{{ url_for('anniversary_history_photo', photo_id=photo.id) }}" alt="{{ photo.alt }}" loading="lazy">
+        <figcaption>
+          <strong>{{ photo.title }}</strong>
+          {% if photo.photo_date %}<time datetime="{{ photo.photo_date }}">{{ long_date(photo.photo_date) }}</time>{% endif %}
+          {% if photo.caption %}<span>{{ photo.caption }}</span>{% endif %}
+          {% if photo.source %}<small>Source: {{ photo.source }}</small>{% endif %}
+        </figcaption>
+      </figure>
+      {% endfor %}
+    </div>
+    {% else %}
     <div class="history-photo-slots" aria-label="Placeholders for future historical photographs">
       <div><span>Historical photo</span><small>Image, date, and caption</small></div>
       <div><span>Historical photo</span><small>Image, date, and caption</small></div>
       <div><span>Historical photo</span><small>Image, date, and caption</small></div>
     </div>
+    {% endif %}
   </section>
 </div>
 {% endblock %}
