@@ -50,7 +50,12 @@ Reload the web app and open `https://YOURUSERNAME.pythonanywhere.com/`. Sign in 
 ### Optional daily iCloud history-photo check
 First, sign in as an administrator and save the public Shared Album link under
 **65th Anniversary > Photos > Import new photos from iCloud**. Test it once with
-the on-page button. Then add a daily PythonAnywhere scheduled task:
+the on-page button. Manual imports run in a separate background process so the
+browser request does not time out; the page displays live progress and the final
+result. Diagnostic output is stored in
+`~/bulletin_data/uploads/icloud-history-sync.log`.
+
+Then add a daily PythonAnywhere scheduled task:
 
 ```bash
 cd /home/YOURUSERNAME/bulletin-designer && \

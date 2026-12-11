@@ -762,6 +762,12 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .history-photo-gallery figure { overflow: hidden; margin: 0; border: 2px solid var(--ann-line); border-radius: 14px;
   background: #fff; box-shadow: 0 5px 18px rgba(6,43,79,.12); }
 .history-photo-gallery img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: #e7eef5; }
+.history-photo-gallery .history-photo-zoom { width: 100%; padding: 0; overflow: hidden; }
+.history-photo-gallery .history-photo-zoom:focus-visible { outline: 4px solid var(--ann-gold); outline-offset: -4px; }
+#photo-big { padding: 1em; background: var(--ann-cream, #fff); }
+#photo-big::backdrop { background: rgba(3, 24, 45, .82); }
+#photo-big p { margin-top: 0; }
+#photo-big img { display: block; width: auto; height: auto; margin: 0 auto; object-fit: contain; }
 .history-photo-gallery figcaption { display: flex; flex-direction: column; gap: .45em; padding: 1em; }
 .history-photo-gallery figcaption strong { color: var(--ann-navy); font: bold 16pt "Helvetica Neue", Arial, sans-serif; }
 .history-photo-gallery figcaption time { color: var(--ann-blue); font-weight: bold; }
@@ -869,6 +875,8 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
   flex: 1 1 20em;
   margin: 0;
 }
+.history-search label[for="photo-sort"] { flex-basis: auto; align-self: center; margin: 0; font-weight: bold; }
+.history-search select { width: auto; min-width: 13em; margin: 0; }
 .history-section-nav { display: flex; flex-wrap: wrap; gap: .55em; margin-bottom: 1.5em; }
 .history-contribute, .history-section-manager, .anniversary-contribution-note {
   margin: 1.5em 0 2em; padding: clamp(1em, 3vw, 1.6em); border: 2px solid var(--ann-line);

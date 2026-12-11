@@ -472,6 +472,7 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatc
 def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
     import sqlite3
 
+    app.config["ICLOUD_SYNC_INLINE"] = True
     album_url = "https://www.icloud.com/sharedalbum/#D2testAlbumToken"
     image_bytes = _card(800, 600, "navy").getvalue()
     photos = [
@@ -537,16 +538,23 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
     photos_page = "/65th-anniversary/history/photos"
     photos_import_page = photos_page + "/import"
     page = admin.get(photos_import_page)
-    assert "Check iCloud for new photos" in page.text
+    assert "Start iCloud import" in page.text
     result = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
         "album_url": album_url, "limit": "10", "csrf": tok(admin, photos_import_page),
     }, follow_redirects=True)
     assert "iCloud sync added 4 new private photo drafts" in result.text
+    assert 'class="photo-zoom history-photo-zoom"' in result.text
+    assert "Open full size" in result.text
     assert "Photo origin: iCloud Shared Album" in result.text
     assert "October 2026 birthdays" in result.text
     assert "Wedding anniversaries" in result.text
     assert "First Communion" in result.text
     assert "Sunday Mass" not in result.text
+    newest = admin.get(photos_import_page + "?sort=date_desc").text
+    assert newest.index("October 2026 birthdays") < newest.index("Wedding anniversaries")
+    assert "Photo date: newest first" in newest
+    by_category = admin.get(photos_import_page + "?sort=category").text
+    assert by_category.index("Wedding anniversaries") < by_category.index("October 2026 birthdays")
 
     conn = sqlite3.connect(app.config["DATABASE"])
     imported = conn.execute("""SELECT source_id,title,caption,photo_date,published
@@ -613,6 +621,37 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
     conn.close()
     assert all(not os.path.exists(os.path.join(app.config["UPLOAD_DIR"], row[1]))
                for row in delete_rows)
+
+
+def test_anniversary_icloud_sync_starts_background_job_without_waiting(app, monkeypatch):
+    launched = {}
+
+    class Process:
+        def __init__(self, command, **options):
+            launched["command"] = command
+            launched["options"] = options
+
+    monkeypatch.setattr("bulletin_designer.app.subprocess.Popen", Process)
+    admin = setup_admin(app)
+    import_page = "/65th-anniversary/history/photos/import"
+    response = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": "https://www.icloud.com/sharedalbum/#D2testAlbumToken",
+        "limit": "100",
+        "include_unorganized": "1",
+        "csrf": tok(admin, import_page),
+    }, follow_redirects=True)
+    assert "iCloud import started in the background for up to 100 new photos" in response.text
+    assert launched["command"][-3:] == ["--limit", "100", "--include-unorganized"]
+    status = admin.get("/65th-anniversary/history/photos/icloud-status").get_json()
+    assert status["state"] == "queued"
+    assert status["limit"] == 100
+    assert status["include_unorganized"] is True
+    duplicate = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": "https://www.icloud.com/sharedalbum/#D2testAlbumToken",
+        "limit": "25",
+        "csrf": tok(admin, import_page),
+    }, follow_redirects=True)
+    assert "An iCloud import is already running" in duplicate.text
 
 
 def test_anniversary_ranked_voting_is_private_until_admin_publishes(app):

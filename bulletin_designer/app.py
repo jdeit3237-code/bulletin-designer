@@ -14,6 +14,7 @@ import sqlite3
 import shutil
 import smtplib
 import subprocess
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -24,6 +25,7 @@ from email.message import EmailMessage
 from functools import wraps
 from urllib.error import HTTPError
 
+import click
 from flask import (Flask, abort, flash, g, jsonify, make_response, redirect, render_template, request,
                    send_file, send_from_directory, session, url_for)
 from werkzeug.datastructures import FileStorage
@@ -613,6 +615,7 @@ def create_app(config=None):
         SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
         DATABASE=os.environ.get("BULLETIN_DB", os.path.join(base, "bulletin.db")),
         UPLOAD_DIR=os.environ.get("BULLETIN_UPLOADS", os.path.join(base, "uploads")),
+        ICLOUD_SYNC_INLINE=False,
         MAX_CONTENT_LENGTH=100 * 1024 * 1024,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
@@ -2566,6 +2569,23 @@ def create_app(config=None):
         conn = db()
         q = request.args.get("q", "").strip()[:200]
         section = request.args.get("section", "").strip()
+        sort = request.args.get("sort", "display")
+        sort_orders = {
+            "display": "p.published DESC, p.position, p.photo_date, p.id",
+            "date_desc": """p.published DESC,
+                CASE WHEN COALESCE(p.photo_date,'')='' THEN 1 ELSE 0 END,
+                p.photo_date DESC, p.id DESC""",
+            "date_asc": """p.published DESC,
+                CASE WHEN COALESCE(p.photo_date,'')='' THEN 1 ELSE 0 END,
+                p.photo_date, p.id""",
+            "recent": "p.published DESC, p.created DESC, p.id DESC",
+            "category": """p.published DESC,
+                CASE WHEN COALESCE(section_names,'')='' THEN 1 ELSE 0 END,
+                section_names COLLATE NOCASE, p.photo_date, p.id""",
+            "title": "p.published DESC, p.title COLLATE NOCASE, p.photo_date, p.id",
+        }
+        if sort not in sort_orders:
+            sort = "display"
         favorites_only = request.args.get("favorites") == "1"
         uid = g.user["id"] if g.user else -1
         where = ["p.published=1"]
@@ -2605,7 +2625,7 @@ def create_app(config=None):
                 WHERE f.user_id=? AND f.photo_id=p.id) AS favorite
             FROM anniversary_history_photos p
             WHERE """ + " AND ".join(where) + """
-            ORDER BY p.published DESC, p.position, p.photo_date, p.id""", [uid] + args).fetchall()
+            ORDER BY """ + sort_orders[sort], [uid] + args).fetchall()
         sections = conn.execute("""SELECT s.*,
             (SELECT COUNT(*) FROM anniversary_history_photo_sections ps
              JOIN anniversary_history_photos p ON p.id=ps.photo_id
@@ -2613,9 +2633,16 @@ def create_app(config=None):
             FROM anniversary_history_sections s
             WHERE s.active=1 OR ?=1 ORDER BY s.position, s.name, s.id""",
                                 (1 if g.user and g.user["role"] == "admin" else 0,)).fetchall()
+        sync_row = conn.execute("""SELECT v FROM meta
+            WHERE k='anniversary_icloud_sync_status'""").fetchone()
+        try:
+            icloud_sync_status = json.loads(sync_row["v"]) if sync_row else {}
+        except (TypeError, ValueError):
+            icloud_sync_status = {}
         return render_template("anniversary_history_photos.html", photos=photos, sections=sections,
-                               q=q, section=section, favorites_only=favorites_only,
+                               q=q, section=section, sort=sort, favorites_only=favorites_only,
                                manage=manage,
+                               icloud_sync_status=icloud_sync_status,
                                icloud_album=(conn.execute("""SELECT v FROM meta
                                    WHERE k='anniversary_icloud_album'""").fetchone() or {"v": ""})["v"])
 
@@ -2690,6 +2717,65 @@ def create_app(config=None):
         conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_album',?)
             ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (album_url,))
         conn.commit()
+        if not app.config["ICLOUD_SYNC_INLINE"]:
+            conn.execute("BEGIN IMMEDIATE")
+            status_row = conn.execute("""SELECT v FROM meta
+                WHERE k='anniversary_icloud_sync_status'""").fetchone()
+            try:
+                status = json.loads(status_row["v"]) if status_row else {}
+            except (TypeError, ValueError):
+                status = {}
+            active = status.get("state") in {"queued", "running"}
+            if active:
+                try:
+                    active_since = datetime.fromisoformat(status["started"])
+                    active = datetime.utcnow() - active_since < timedelta(hours=6)
+                except (KeyError, TypeError, ValueError):
+                    active = False
+            if active:
+                conn.commit()
+                flash("An iCloud import is already running. Its status appears below.", "error")
+                return redirect(url_for("anniversary_history_photos_import_page"))
+            queued = {
+                "state": "queued",
+                "started": datetime.utcnow().isoformat(timespec="seconds"),
+                "limit": limit,
+                "include_unorganized": bool(request.form.get("include_unorganized")),
+            }
+            conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+                ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps(queued),))
+            conn.commit()
+            command = [
+                sys.executable, "-m", "flask", "--app", "bulletin_designer.app",
+                "sync-icloud-history", "--limit", str(limit),
+            ]
+            if queued["include_unorganized"]:
+                command.append("--include-unorganized")
+            environment = os.environ.copy()
+            environment.update({
+                "BULLETIN_DB": app.config["DATABASE"],
+                "BULLETIN_UPLOADS": app.config["UPLOAD_DIR"],
+                "PYTHONUNBUFFERED": "1",
+            })
+            log_path = os.path.join(app.config["UPLOAD_DIR"], "icloud-history-sync.log")
+            try:
+                with open(log_path, "ab") as log_file:
+                    subprocess.Popen(
+                        command, cwd=os.path.dirname(app.root_path), env=environment,
+                        stdin=subprocess.DEVNULL, stdout=log_file, stderr=subprocess.STDOUT,
+                        start_new_session=True, close_fds=True)
+            except OSError as exc:
+                app.logger.exception("Could not start iCloud background import")
+                failed = {"state": "error", "message": str(exc),
+                          "finished": datetime.utcnow().isoformat(timespec="seconds")}
+                conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+                    ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps(failed),))
+                conn.commit()
+                flash("The iCloud import could not be started.", "error")
+            else:
+                flash(f"iCloud import started in the background for up to {limit} new photos. "
+                      "You can leave this page while it runs.", "ok")
+            return redirect(url_for("anniversary_history_photos_import_page"))
         try:
             result = sync_icloud_history_photos(
                 album_url, limit=limit,
@@ -2703,6 +2789,17 @@ def create_app(config=None):
                   f"{result['existing']} were already imported and "
                   f"{result['unmatched']} did not match a selected category.", "ok")
         return redirect(url_for("anniversary_history_photos_import_page"))
+
+    @app.route("/65th-anniversary/history/photos/icloud-status")
+    @need("admin")
+    def anniversary_history_icloud_status():
+        row = db().execute("""SELECT v FROM meta
+            WHERE k='anniversary_icloud_sync_status'""").fetchone()
+        try:
+            status = json.loads(row["v"]) if row else {"state": "idle"}
+        except (TypeError, ValueError):
+            status = {"state": "idle"}
+        return jsonify(status)
 
     @app.route("/65th-anniversary/history/photos/<int:photo_id>/save", methods=["POST"])
     @need_history_contributor
@@ -4859,10 +4956,11 @@ def create_app(config=None):
 
     def pdf_fetcher(url, limit=2000):
         from weasyprint import default_url_fetcher
+        local_url = urlsplit(url)._replace(query="", fragment="").geturl()
         for prefix, folder in ((PDF_BASE + "uploads/", app.config["UPLOAD_DIR"]),
                                (PDF_BASE + "static/", app.static_folder)):
-            if url.startswith(prefix):
-                path = os.path.realpath(os.path.join(folder, url[len(prefix):]))
+            if local_url.startswith(prefix):
+                path = os.path.realpath(os.path.join(folder, local_url[len(prefix):]))
                 if not path.startswith(os.path.realpath(folder) + os.sep):
                     raise ValueError("blocked path")
                 import mimetypes
@@ -6967,7 +7065,8 @@ def create_app(config=None):
             categories.append("Confirmation")
         return categories
 
-    def sync_icloud_history_photos(album_url, limit=100, include_unorganized=False):
+    def sync_icloud_history_photos(album_url, limit=100, include_unorganized=False,
+                                   progress_callback=None):
         token = icloud_album_token(album_url)
         if not token:
             raise ValueError("The iCloud Shared Album link is invalid.")
@@ -7032,7 +7131,12 @@ def create_app(config=None):
         position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
             FROM anniversary_history_photos""").fetchone()[0]
         added = 0
-        for photo, caption, categories, derivative in candidates:
+        total = len(candidates)
+        if progress_callback:
+            progress_callback(0, total, added, existing, unmatched)
+        for processed, (photo, caption, categories, derivative) in enumerate(candidates, 1):
+            if progress_callback and processed > 1 and (processed - 1) % 5 == 0:
+                progress_callback(processed - 1, total, added, existing, unmatched)
             asset = asset_items.get(derivative["checksum"])
             if not asset:
                 continue
@@ -7089,18 +7193,54 @@ def create_app(config=None):
                              ((cursor.lastrowid, category_id) for category_id in category_ids))
             position += 1
             added += 1
+        if progress_callback:
+            progress_callback(total, total, added, existing, unmatched)
         conn.commit()
         return {"added": added, "existing": existing, "unmatched": unmatched}
 
+    def set_icloud_sync_status(status):
+        conn = db()
+        conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+            ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps(status),))
+        conn.commit()
+
     @app.cli.command("sync-icloud-history")
-    def sync_icloud_history_command():
+    @click.option("--limit", type=click.IntRange(1, 250), default=25, show_default=True)
+    @click.option("--include-unorganized", is_flag=True)
+    def sync_icloud_history_command(limit, include_unorganized):
         """Import new categorized photos from the saved iCloud Shared Album."""
         row = db().execute("""SELECT v FROM meta
             WHERE k='anniversary_icloud_album'""").fetchone()
         if not row or not row["v"]:
             raise SystemExit("No iCloud Shared Album is configured.")
-        result = sync_icloud_history_photos(row["v"], limit=25)
-        print(json.dumps(result, sort_keys=True))
+        started = datetime.utcnow().isoformat(timespec="seconds")
+        set_icloud_sync_status({"state": "running", "started": started, "limit": limit,
+                                "include_unorganized": include_unorganized})
+        def update_progress(processed, total, added, existing, unmatched):
+            set_icloud_sync_status({
+                "state": "running", "started": started, "limit": limit,
+                "include_unorganized": include_unorganized,
+                "processed": processed, "total": total, "added": added,
+                "existing": existing, "unmatched": unmatched,
+            })
+        try:
+            result = sync_icloud_history_photos(
+                row["v"], limit=limit, include_unorganized=include_unorganized,
+                progress_callback=update_progress)
+        except Exception as exc:
+            set_icloud_sync_status({
+                "state": "error", "started": started,
+                "finished": datetime.utcnow().isoformat(timespec="seconds"),
+                "message": str(exc),
+            })
+            raise
+        completed = {
+            "state": "complete", "started": started,
+            "finished": datetime.utcnow().isoformat(timespec="seconds"),
+            **result,
+        }
+        set_icloud_sync_status(completed)
+        print(json.dumps(completed, sort_keys=True))
 
     def anniversary_story_document(f):
         ext = f.filename.rsplit(".", 1)[-1].lower() if f and f.filename and "." in f.filename else ""

@@ -16,21 +16,30 @@
     <label for="photo-search">Search photos</label>
     <input id="photo-search" name="q" type="search" maxlength="200" value="{{ q }}"
       placeholder="Title, description, caption, or source">
+    <label for="photo-sort">Sort by</label>
+    <select id="photo-sort" name="sort">
+      <option value="display" {{ 'selected' if sort == 'display' }}>Gallery order</option>
+      <option value="date_desc" {{ 'selected' if sort == 'date_desc' }}>Photo date: newest first</option>
+      <option value="date_asc" {{ 'selected' if sort == 'date_asc' }}>Photo date: oldest first</option>
+      <option value="recent" {{ 'selected' if sort == 'recent' }}>Recently added</option>
+      <option value="category" {{ 'selected' if sort == 'category' }}>Category: A to Z</option>
+      <option value="title" {{ 'selected' if sort == 'title' }}>Title: A to Z</option>
+    </select>
     {% if section %}<input type="hidden" name="section" value="{{ section }}">{% endif %}
     {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}
-    <button class="btn secondary">Search</button>
-    {% if q %}<a class="btn secondary" href="{{ url_for(request.endpoint, section=section, favorites='1' if favorites_only else None) }}">Clear</a>{% endif %}
+    <button class="btn secondary">Apply</button>
+    {% if q %}<a class="btn secondary" href="{{ url_for(request.endpoint, section=section, sort=sort, favorites='1' if favorites_only else None) }}">Clear</a>{% endif %}
   </form>
 
   <nav class="history-section-nav" aria-label="Photo categories">
-    <a class="btn {{ '' if not section and not favorites_only else 'secondary' }}" href="{{ url_for(request.endpoint, q=q) }}">All photos</a>
+    <a class="btn {{ '' if not section and not favorites_only else 'secondary' }}" href="{{ url_for(request.endpoint, q=q, sort=sort) }}">All photos</a>
     {% for item in sections %}
     <a class="btn {{ '' if section == item.id|string else 'secondary' }}"
-      href="{{ url_for(request.endpoint, section=item.id, q=q) }}">{{ item.name }} ({{ item.photo_count }})</a>
+      href="{{ url_for(request.endpoint, section=item.id, q=q, sort=sort) }}">{{ item.name }} ({{ item.photo_count }})</a>
     {% endfor %}
-    <a class="btn {{ '' if section == 'none' else 'secondary' }}" href="{{ url_for(request.endpoint, section='none', q=q) }}">Unorganized</a>
+    <a class="btn {{ '' if section == 'none' else 'secondary' }}" href="{{ url_for(request.endpoint, section='none', q=q, sort=sort) }}">Unorganized</a>
     {% if can_contribute_history() and not manage %}
-    <a class="btn {{ '' if favorites_only else 'secondary' }}" href="{{ url_for(request.endpoint, favorites=1, q=q) }}">★ My favorites</a>
+    <a class="btn {{ '' if favorites_only else 'secondary' }}" href="{{ url_for(request.endpoint, favorites=1, q=q, sort=sort) }}">★ My favorites</a>
     {% endif %}
   </nav>
 
@@ -63,6 +72,17 @@
   {% if manage and g.user.role == 'admin' %}
   <details class="history-section-manager">
     <summary>Import new photos from iCloud</summary>
+    <p id="icloud-sync-status" class="anniversary-contribution-note" aria-live="polite">
+      {% if icloud_sync_status.state in ('queued', 'running') %}
+      Import in progress{% if icloud_sync_status.total is defined %}: {{ icloud_sync_status.processed }} of {{ icloud_sync_status.total }} photos checked{% else %} for up to {{ icloud_sync_status.limit }} photos{% endif %}. You may leave this page while it runs.
+      {% elif icloud_sync_status.state == 'complete' %}
+      Last import finished: {{ icloud_sync_status.added }} added, {{ icloud_sync_status.existing }} already imported, and {{ icloud_sync_status.unmatched }} unmatched.
+      {% elif icloud_sync_status.state == 'error' %}
+      Last import failed: {{ icloud_sync_status.message }}
+      {% else %}
+      No iCloud import is currently running.
+      {% endif %}
+    </p>
     <form method="post" action="{{ url_for('anniversary_history_icloud_sync') }}">
       <input type="hidden" name="csrf" value="{{ csrf() }}">
       <label for="icloud-album-url">Public iCloud Shared Album link</label>
@@ -75,7 +95,9 @@
         Also import photos whose captions do not match a category
       </label>
       <p class="small">Birthday, anniversary, Communion, and Confirmation captions are categorized automatically. New photos remain private drafts until you review and publish them.</p>
-      <button class="btn">Check iCloud for new photos</button>
+      <button class="btn" {{ 'disabled' if icloud_sync_status.state in ('queued', 'running') }}>
+        Start iCloud import
+      </button>
     </form>
   </details>
   <details class="history-section-manager">
@@ -126,8 +148,13 @@
   <section class="history-photo-gallery" aria-label="Historical photographs">
     {% for photo in photos %}
     <figure class="{{ 'history-draft' if not photo.published }}">
-      <img src="{{ url_for('anniversary_history_photo', photo_id=photo.id) }}"
-        alt="{{ photo.alt or photo.title or 'Imported historical photo awaiting description' }}" loading="lazy">
+      <button type="button" class="photo-zoom history-photo-zoom"
+        data-src="{{ url_for('anniversary_history_photo', photo_id=photo.id) }}"
+        data-name="{{ photo.alt or photo.title or 'Imported historical photo awaiting description' }}"
+        aria-label="Preview {{ photo.title or 'historical photo' }} at full size">
+        <img src="{{ url_for('anniversary_history_photo', photo_id=photo.id) }}"
+          alt="{{ photo.alt or photo.title or 'Imported historical photo awaiting description' }}" loading="lazy">
+      </button>
       {% if not photo.published %}<p class="history-status">Private draft awaiting review</p>{% endif %}
       {% if not manage %}
       <figcaption>
@@ -216,6 +243,8 @@
     <p>No photographs matched this view yet.</p>
     {% endfor %}
   </section>
+  {% set photo_zoom_link_text = "Open full size" %}
+  {% include "_photo_zoom.html" %}
   {% if manage and g.user.role == 'admin' %}
   <script>
   (function () {
@@ -236,6 +265,35 @@
     });
     choices.forEach(function (choice) { choice.addEventListener('change', update); });
     update();
+
+    var statusBox = document.getElementById('icloud-sync-status');
+    if (!statusBox) return;
+    function showStatus(status) {
+      if (status.state === 'queued' || status.state === 'running') {
+        var progress = status.total === undefined
+          ? 'for up to ' + status.limit + ' photos'
+          : status.processed + ' of ' + status.total + ' photos checked';
+        statusBox.textContent = 'Import in progress: ' + progress +
+          '. You may leave this page while it runs.';
+        window.setTimeout(checkStatus, 3000);
+      } else if (status.state === 'complete') {
+        statusBox.textContent = 'Import finished: ' + status.added + ' added, ' +
+          status.existing + ' already imported, and ' + status.unmatched + ' unmatched.';
+      } else if (status.state === 'error') {
+        statusBox.textContent = 'Import failed: ' + (status.message || 'Unknown error');
+      }
+    }
+    function checkStatus() {
+      fetch({{ url_for('anniversary_history_icloud_status')|tojson }}, {
+        headers: {'Accept': 'application/json'}
+      }).then(function (response) {
+        if (!response.ok) throw new Error('Status unavailable');
+        return response.json();
+      }).then(showStatus).catch(function () {
+        window.setTimeout(checkStatus, 5000);
+      });
+    }
+    {% if icloud_sync_status.state in ('queued', 'running') %}checkStatus();{% endif %}
   })();
   </script>
   {% endif %}
