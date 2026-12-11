@@ -1024,10 +1024,11 @@ def create_app(config=None):
             return
         if g.user and g.user["role"] in ("admin", "editor"):
             return
-        allowed = {"anniversary", "anniversary_rsvp_page", "anniversary_rsvp",
-                   "anniversary_family_lookup"}
-        if request.endpoint not in allowed:
+        if request.endpoint == "anniversary_rsvp_page":
             return redirect(url_for("anniversary"))
+        allowed = {"anniversary", "anniversary_rsvp", "anniversary_family_lookup"}
+        if request.endpoint not in allowed:
+            abort(404)
 
     app.jinja_env.globals["csrf"] = lambda: session.get("csrf", "")
 

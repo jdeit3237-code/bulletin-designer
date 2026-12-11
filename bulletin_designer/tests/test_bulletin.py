@@ -156,11 +156,13 @@ def test_anniversary_admin_can_enable_rsvp_only_mode(app):
     assert "Back to Bulletin" not in rsvp.text
     assert ">My Account</a>" not in rsvp.text
     assert rsvp.text.count('href="/65th-anniversary"') == 1
+    direct_rsvp = public.get("/65th-anniversary/rsvp")
+    assert direct_rsvp.status_code == 302
+    assert direct_rsvp.headers["Location"].endswith("/65th-anniversary")
     for path in ("/65th-anniversary/graphics", "/65th-anniversary/history/stories",
                  "/65th-anniversary/history/photos"):
         response = public.get(path)
-        assert response.status_code == 302
-        assert response.headers["Location"].endswith("/65th-anniversary")
+        assert response.status_code == 404
 
     assert admin.get("/65th-anniversary/graphics").status_code == 200
     disabled = admin.post("/65th-anniversary/admin", data={
