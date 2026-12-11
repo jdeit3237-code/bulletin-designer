@@ -826,7 +826,13 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .history-gathering-links span { margin-top: .7em; color: #33495f; line-height: 1.5; }
 .history-search { display: flex; flex-wrap: wrap; align-items: end; gap: .7em; margin: 0 0 1.2em; }
 .history-search label { flex-basis: 100%; }
-.history-search input { flex: 1 1 20em; margin: 0; }
+.history-search input {
+  flex: 1 1 20em;
+  min-height: 3.75rem;
+  margin: 0;
+  padding: .9rem 1rem;
+  font-size: 1.1rem;
+}
 .history-section-nav { display: flex; flex-wrap: wrap; gap: .55em; margin-bottom: 1.5em; }
 .history-contribute, .history-section-manager, .anniversary-contribution-note {
   margin: 1.5em 0 2em; padding: clamp(1em, 3vw, 1.6em); border: 2px solid var(--ann-line);

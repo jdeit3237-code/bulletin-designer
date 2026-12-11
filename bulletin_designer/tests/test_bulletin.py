@@ -103,6 +103,7 @@ def test_anniversary_page_is_public_with_seeded_events(app):
     assert "Historical Stories &amp; Milestones" in history.text
     assert "Historical Photo Gallery" in history.text
     assert "Search stories" in stories.text
+    assert ">Historical stories</h2>" not in stories.text
     assert "Search photos" in photos.text
     assert "throughout 2027" in page.text
     assert "Music" in ministries.text and "Knights of Columbus" in ministries.text
