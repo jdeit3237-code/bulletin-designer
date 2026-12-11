@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import zipfile
 
 import pytest
 
@@ -564,6 +565,33 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
     assert next(row for row in imported if row[0] == "birthday-1")[3] == "2026-10-04"
     assert app.test_client().get(photos_page).text.count("October 2026 birthdays") == 0
 
+    selected_ids = [row[0] for row in sqlite3.connect(app.config["DATABASE"]).execute(
+        """SELECT id FROM anniversary_history_photos
+        WHERE uploaded_by='icloud-sync' ORDER BY id LIMIT 2""").fetchall()]
+    published = admin.post("/65th-anniversary/history/photos/publish-selected", data={
+        "photo_ids": [str(photo_id) for photo_id in selected_ids],
+        "csrf": tok(admin, photos_import_page),
+    }, follow_redirects=True)
+    assert "Published 2 selected photos" in published.text
+    assert "Alternative text was filled from the caption or title for 2 photos" in published.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    bulk_rows = conn.execute("""SELECT published,alt FROM anniversary_history_photos
+        WHERE id IN (?,?) ORDER BY id""", selected_ids).fetchall()
+    conn.close()
+    assert bulk_rows == [(1, "October 2026 birthdays"), (1, "October 2026 birthdays")]
+    single_download = app.test_client().get(
+        f"/65th-anniversary/history/photos/{selected_ids[0]}?download=1")
+    assert single_download.status_code == 200
+    assert single_download.headers["Content-Disposition"].startswith("attachment;")
+    bulk_download = admin.post("/65th-anniversary/history/photos/download-selected", data={
+        "photo_ids": [str(photo_id) for photo_id in selected_ids],
+        "csrf": tok(admin, photos_import_page),
+    })
+    assert bulk_download.status_code == 200
+    assert bulk_download.mimetype == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(bulk_download.data)) as downloaded:
+        assert len(downloaded.namelist()) == 2
+
     duplicate = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
         "album_url": album_url, "limit": "10", "csrf": tok(admin, photos_import_page),
     }, follow_redirects=True)
@@ -571,7 +599,20 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
     conn = sqlite3.connect(app.config["DATABASE"])
     assert conn.execute("""SELECT COUNT(*) FROM anniversary_history_photos
         WHERE uploaded_by='icloud-sync'""").fetchone()[0] == 4
+    delete_rows = conn.execute("""SELECT id,filename FROM anniversary_history_photos
+        WHERE uploaded_by='icloud-sync' ORDER BY id LIMIT 2""").fetchall()
     conn.close()
+    deleted = admin.post("/65th-anniversary/history/photos/delete-selected", data={
+        "photo_ids": [str(row[0]) for row in delete_rows],
+        "csrf": tok(admin, photos_import_page),
+    }, follow_redirects=True)
+    assert "Deleted 2 selected photos" in deleted.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT COUNT(*) FROM anniversary_history_photos
+        WHERE uploaded_by='icloud-sync'""").fetchone()[0] == 2
+    conn.close()
+    assert all(not os.path.exists(os.path.join(app.config["UPLOAD_DIR"], row[1]))
+               for row in delete_rows)
 
 
 def test_anniversary_ranked_voting_is_private_until_admin_publishes(app):

@@ -2628,7 +2628,12 @@ def create_app(config=None):
                                        photo["uploaded_by"] == g.user["username"])))
         if not photo or (not photo["published"] and not may_preview):
             abort(404)
-        return send_from_directory(app.config["UPLOAD_DIR"], os.path.basename(photo["filename"]))
+        download = request.args.get("download") == "1"
+        extension = os.path.splitext(photo["filename"])[1].lower()
+        download_name = (secure_filename(photo["title"]) or f"historical-photo-{photo_id}") + extension
+        return send_from_directory(
+            app.config["UPLOAD_DIR"], os.path.basename(photo["filename"]),
+            as_attachment=download, download_name=download_name if download else None)
 
     @app.route("/65th-anniversary/history/photos/upload", methods=["POST"])
     @need_history_contributor
@@ -2777,6 +2782,119 @@ def create_app(config=None):
         conn.commit()
         flash("Historical photo deleted.", "ok")
         return redirect(url_for("anniversary_history_photos_import_page"))
+
+    @app.route("/65th-anniversary/history/photos/publish-selected", methods=["POST"])
+    @need("admin")
+    def anniversary_history_photos_publish_selected():
+        photo_ids = list(dict.fromkeys(
+            int(value) for value in request.form.getlist("photo_ids")
+            if value.isdigit()
+        ))[:500]
+        if not photo_ids:
+            flash("Select at least one unpublished photo.", "error")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        placeholders = ",".join("?" for _ in photo_ids)
+        conn = db()
+        photos = conn.execute(f"""SELECT id,title,alt,caption
+            FROM anniversary_history_photos
+            WHERE published=0 AND id IN ({placeholders})""", photo_ids).fetchall()
+        if not photos:
+            flash("The selected photos were already published or no longer exist.", "error")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        filled_alt = 0
+        for photo in photos:
+            alt = photo["alt"].strip()
+            if not alt:
+                alt = (photo["caption"].strip() or photo["title"].strip())[:500]
+                filled_alt += bool(alt)
+            conn.execute("""UPDATE anniversary_history_photos
+                SET alt=?,published=1 WHERE id=?""", (alt, photo["id"]))
+        conn.commit()
+        message = f"Published {len(photos)} selected photo{'s' if len(photos) != 1 else ''}."
+        if filled_alt:
+            message += (f" Alternative text was filled from the caption or title for "
+                        f"{filled_alt} photo{'s' if filled_alt != 1 else ''}.")
+        flash(message, "ok")
+        return redirect(url_for("anniversary_history_photos_import_page"))
+
+    @app.route("/65th-anniversary/history/photos/delete-selected", methods=["POST"])
+    @need("admin")
+    def anniversary_history_photos_delete_selected():
+        photo_ids = list(dict.fromkeys(
+            int(value) for value in request.form.getlist("photo_ids")
+            if value.isdigit()
+        ))[:500]
+        if not photo_ids:
+            flash("Select at least one photo to delete.", "error")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        placeholders = ",".join("?" for _ in photo_ids)
+        conn = db()
+        photos = conn.execute(f"""SELECT id,filename FROM anniversary_history_photos
+            WHERE id IN ({placeholders})""", photo_ids).fetchall()
+        deleted_ids = []
+        failed = 0
+        for photo in photos:
+            path = os.path.join(app.config["UPLOAD_DIR"], os.path.basename(photo["filename"]))
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                app.logger.exception("Could not remove selected historical photo %s", photo["id"])
+                failed += 1
+                continue
+            deleted_ids.append(photo["id"])
+        if deleted_ids:
+            deleted_placeholders = ",".join("?" for _ in deleted_ids)
+            conn.execute(f"""DELETE FROM anniversary_history_favorites
+                WHERE photo_id IN ({deleted_placeholders})""", deleted_ids)
+            conn.execute(f"""DELETE FROM anniversary_history_photo_sections
+                WHERE photo_id IN ({deleted_placeholders})""", deleted_ids)
+            conn.execute(f"""DELETE FROM anniversary_history_photos
+                WHERE id IN ({deleted_placeholders})""", deleted_ids)
+            conn.commit()
+        if deleted_ids:
+            flash(f"Deleted {len(deleted_ids)} selected photo"
+                  f"{'s' if len(deleted_ids) != 1 else ''}.", "ok")
+        if failed:
+            flash(f"{failed} selected photo{'s' if failed != 1 else ''} could not be "
+                  "removed from storage and were not deleted.", "error")
+        if not photos:
+            flash("The selected photos no longer exist.", "error")
+        return redirect(url_for("anniversary_history_photos_import_page"))
+
+    @app.route("/65th-anniversary/history/photos/download-selected", methods=["POST"])
+    @need("admin")
+    def anniversary_history_photos_download_selected():
+        photo_ids = list(dict.fromkeys(
+            int(value) for value in request.form.getlist("photo_ids")
+            if value.isdigit()
+        ))[:500]
+        if not photo_ids:
+            flash("Select at least one photo to download.", "error")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        placeholders = ",".join("?" for _ in photo_ids)
+        photos = db().execute(f"""SELECT id,filename,title
+            FROM anniversary_history_photos
+            WHERE id IN ({placeholders}) ORDER BY position,id""", photo_ids).fetchall()
+        archive = io.BytesIO()
+        added = 0
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
+            for photo in photos:
+                path = os.path.join(app.config["UPLOAD_DIR"], os.path.basename(photo["filename"]))
+                if not os.path.isfile(path):
+                    continue
+                extension = os.path.splitext(photo["filename"])[1].lower()
+                title = secure_filename(photo["title"]) or "historical-photo"
+                output.write(path, f"{photo['id']}-{title}{extension}")
+                added += 1
+        if not added:
+            flash("None of the selected photo files could be found.", "error")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        archive.seek(0)
+        return send_file(
+            archive, mimetype="application/zip", as_attachment=True,
+            download_name=f"anniversary-photos-{date.today().isoformat()}.zip")
 
     @app.route("/65th-anniversary/history/photos/<int:photo_id>/favorite", methods=["POST"])
     @need_history_contributor

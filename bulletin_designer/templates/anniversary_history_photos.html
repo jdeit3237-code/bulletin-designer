@@ -106,6 +106,23 @@
   </details>
   {% endif %}
 
+  {% if manage and g.user.role == 'admin' %}
+  <form id="history-photo-bulk-publish" class="history-bulk-publish" method="post"
+    action="{{ url_for('anniversary_history_photos_publish_selected') }}">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <label>
+      <input id="history-select-all-unpublished" type="checkbox">
+      Select all unpublished
+    </label>
+    <button class="btn">Publish selected</button>
+    <button class="btn secondary"
+      formaction="{{ url_for('anniversary_history_photos_download_selected') }}">Download selected (.zip)</button>
+    <button class="btn danger" formaction="{{ url_for('anniversary_history_photos_delete_selected') }}"
+      onclick="return confirm('Permanently delete all selected photos?');">Delete selected</button>
+    <span id="history-selected-count" aria-live="polite">0 selected</span>
+  </form>
+  {% endif %}
+
   <section class="history-photo-gallery" aria-label="Historical photographs">
     {% for photo in photos %}
     <figure class="{{ 'history-draft' if not photo.published }}">
@@ -122,12 +139,25 @@
         <small class="history-photo-origin">
           Photo origin: {{ 'iCloud Shared Album' if photo.uploaded_by == 'icloud-sync' else 'Manual upload' }}
         </small>
+        <a class="btn secondary" href="{{ url_for('anniversary_history_photo', photo_id=photo.id, download=1) }}">
+          Download photo
+        </a>
       </figcaption>
       {% else %}
       <figcaption>
+        {% if g.user.role == 'admin' %}
+        <label class="history-photo-publish-choice">
+          <input type="checkbox" form="history-photo-bulk-publish" name="photo_ids" value="{{ photo.id }}"
+            data-unpublished="{{ 'true' if not photo.published else 'false' }}">
+          Select photo
+        </label>
+        {% endif %}
         <p class="history-photo-origin">
           Photo origin: {{ 'iCloud Shared Album' if photo.uploaded_by == 'icloud-sync' else 'Manual upload' }}
         </p>
+        <p><a class="btn secondary" href="{{ url_for('anniversary_history_photo', photo_id=photo.id, download=1) }}">
+          Download photo
+        </a></p>
         <form method="post" action="{{ url_for('anniversary_history_photo_save', photo_id=photo.id) }}">
           <input type="hidden" name="csrf" value="{{ csrf() }}">
           <label for="photo-title-{{ photo.id }}">Photo title</label>
@@ -186,5 +216,28 @@
     <p>No photographs matched this view yet.</p>
     {% endfor %}
   </section>
+  {% if manage and g.user.role == 'admin' %}
+  <script>
+  (function () {
+    var selectAll = document.getElementById('history-select-all-unpublished');
+    var choices = [].slice.call(document.querySelectorAll('input[name="photo_ids"][form="history-photo-bulk-publish"]'));
+    var unpublished = choices.filter(function (choice) { return choice.dataset.unpublished === 'true'; });
+    var count = document.getElementById('history-selected-count');
+    function update() {
+      var selected = choices.filter(function (choice) { return choice.checked; }).length;
+      var selectedUnpublished = unpublished.filter(function (choice) { return choice.checked; }).length;
+      count.textContent = selected + ' selected';
+      selectAll.checked = unpublished.length > 0 && selectedUnpublished === unpublished.length;
+      selectAll.indeterminate = selectedUnpublished > 0 && selectedUnpublished < unpublished.length;
+    }
+    selectAll.addEventListener('change', function () {
+      unpublished.forEach(function (choice) { choice.checked = selectAll.checked; });
+      update();
+    });
+    choices.forEach(function (choice) { choice.addEventListener('change', update); });
+    update();
+  })();
+  </script>
+  {% endif %}
 </div>
 {% endblock %}

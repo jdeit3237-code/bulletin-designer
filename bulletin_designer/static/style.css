@@ -775,6 +775,32 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
   color: var(--ann-navy);
   font-weight: bold;
 }
+.history-bulk-publish {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .75em 1em;
+  margin: 1.5em 0;
+  padding: 1em;
+  border: 2px solid var(--ann-gold);
+  border-radius: 12px;
+  background: #fff8dc;
+}
+.history-bulk-publish label, .history-photo-publish-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: .45em;
+  color: var(--ann-navy);
+  font-weight: bold;
+}
+.history-bulk-publish input, .history-photo-publish-choice input { width: auto; margin: 0; }
+.history-photo-publish-choice {
+  width: fit-content;
+  margin-bottom: .35em;
+  padding: .45em .7em;
+  border-radius: 8px;
+  background: #fff8dc;
+}
 .anniversary-history-admin { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22em), 1fr)); gap: 1em; }
 .anniversary-history-admin form { padding: 1em; border: 2px solid var(--line); border-radius: 10px; background: #fff; }
 .anniversary-history-admin img { display: block; width: 100%; max-height: 22em; object-fit: contain; background: #e7eef5; }
