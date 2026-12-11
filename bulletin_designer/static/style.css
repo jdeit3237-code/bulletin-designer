@@ -863,12 +863,20 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .history-gathering-links span { margin-top: .7em; color: #33495f; line-height: 1.5; }
 .history-search { display: flex; flex-wrap: wrap; align-items: end; gap: .7em; margin: 0 0 1.2em; }
 .history-search label { flex-basis: 100%; }
-.history-search input {
+.history-search input[type="search"] {
   flex: 1 1 20em;
-  min-height: 3.75rem;
+  width: 100%;
+  height: 4.25rem;
+  min-height: 4.25rem;
   margin: 0;
-  padding: .9rem 1rem;
-  font-size: 1.1rem;
+  padding: 1rem 1.1rem;
+  border: 2px solid #5b6b80;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ann-navy);
+  font: 1.15rem/1.3 "Helvetica Neue", Arial, sans-serif;
+  -webkit-appearance: none;
+  appearance: none;
 }
 .history-section-nav { display: flex; flex-wrap: wrap; gap: .55em; margin-bottom: 1.5em; }
 .history-contribute, .history-section-manager, .anniversary-contribution-note {
