@@ -67,7 +67,9 @@ PUBLIC_PAGES = {"anniversary", "anniversary_rsvp_page", "anniversary_rsvp",
                 "anniversary_history_photo_delete", "anniversary_history_photo_favorite",
                 "anniversary_history_sections", "anniversary_history_story_add",
                 "anniversary_history_story_import", "anniversary_history_story_save",
-                "anniversary_history_story_delete", "anniversary_vote",
+                "anniversary_history_story_delete", "anniversary_history_story_document",
+                "anniversary_history_story_thumbnail",
+                "anniversary_vote",
                 "anniversary_concept_image", "anniversary_teams", "anniversary_volunteer",
                 "anniversary_shift_signup", "anniversary_ministries", "anniversary_ministry_idea",
                 "anniversary_register", "anniversary_family_lookup"}
@@ -727,6 +729,8 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS anniversary_history_stories(id INTEGER PRIMARY KEY,
             title TEXT NOT NULL, body TEXT NOT NULL, story_date TEXT DEFAULT '',
             source TEXT DEFAULT '', imported_from TEXT DEFAULT '',
+            document_filename TEXT DEFAULT '', document_mimetype TEXT DEFAULT '',
+            document_thumbnail TEXT DEFAULT '',
             published INTEGER DEFAULT 0, position INTEGER DEFAULT 0,
             uploaded_by TEXT DEFAULT '', created TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS anniversary_history_stories_status
@@ -754,6 +758,13 @@ def create_app(config=None):
             conn.execute("ALTER TABLE anniversary_history_photos ADD COLUMN section_id INTEGER")
         conn.execute("""CREATE INDEX IF NOT EXISTS anniversary_history_photos_section
             ON anniversary_history_photos(section_id, published, position)""")
+        story_columns = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_history_stories)")}
+        if "document_filename" not in story_columns:
+            conn.execute("ALTER TABLE anniversary_history_stories ADD COLUMN document_filename TEXT DEFAULT ''")
+        if "document_mimetype" not in story_columns:
+            conn.execute("ALTER TABLE anniversary_history_stories ADD COLUMN document_mimetype TEXT DEFAULT ''")
+        if "document_thumbnail" not in story_columns:
+            conn.execute("ALTER TABLE anniversary_history_stories ADD COLUMN document_thumbnail TEXT DEFAULT ''")
         if "rsvp_phase" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_events)")}:
             conn.execute("ALTER TABLE anniversary_events ADD COLUMN rsvp_phase TEXT NOT NULL DEFAULT 'public'")
         if "parishioner_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}:
@@ -2477,6 +2488,38 @@ def create_app(config=None):
             ORDER BY published DESC, position, story_date, id""", args).fetchall()
         return render_template("anniversary_history_stories.html", stories=stories, q=q)
 
+    @app.route("/65th-anniversary/history/stories/<int:story_id>/document")
+    def anniversary_history_story_document(story_id):
+        story = db().execute("SELECT * FROM anniversary_history_stories WHERE id=?",
+                             (story_id,)).fetchone()
+        may_preview = bool(g.user and story and
+                           (g.user["role"] == "admin" or
+                            (can_contribute_history() and
+                             story["uploaded_by"] == g.user["username"])))
+        if not story or not story["document_filename"] or (not story["published"] and not may_preview):
+            abort(404)
+        path = os.path.join(app.config["UPLOAD_DIR"], os.path.basename(story["document_filename"]))
+        if not os.path.isfile(path):
+            abort(404)
+        mimetype = story["document_mimetype"] or "application/octet-stream"
+        download = request.args.get("download") == "1" or mimetype != "application/pdf"
+        return send_file(path, mimetype=mimetype, as_attachment=download,
+                         download_name=story["imported_from"] or os.path.basename(path))
+
+    @app.route("/65th-anniversary/history/stories/<int:story_id>/thumbnail")
+    def anniversary_history_story_thumbnail(story_id):
+        story = db().execute("SELECT * FROM anniversary_history_stories WHERE id=?",
+                             (story_id,)).fetchone()
+        may_preview = bool(g.user and story and
+                           (g.user["role"] == "admin" or
+                            (can_contribute_history() and
+                             story["uploaded_by"] == g.user["username"])))
+        if not story or not story["document_thumbnail"] or (not story["published"] and not may_preview):
+            abort(404)
+        return send_from_directory(app.config["UPLOAD_DIR"],
+                                   os.path.basename(story["document_thumbnail"]),
+                                   mimetype="image/png")
+
     @app.route("/65th-anniversary/history/photos")
     def anniversary_history_photos():
         conn = db()
@@ -2729,22 +2772,36 @@ def create_app(config=None):
         else:
             from pypdf.errors import PyPdfError
             try:
-                title, body = anniversary_story_document(document)
-            except (ValueError, OSError, EOFError, zipfile.BadZipFile, KeyError,
+                title, body, original_name, stored_name, mimetype, thumbnail = anniversary_story_document(document)
+            except (ImportError, ValueError, OSError, EOFError, RuntimeError, zipfile.BadZipFile, KeyError,
                     ElementTree.ParseError, subprocess.SubprocessError, PyPdfError):
                 flash("The document could not be read. Use a text-based PDF or a valid Word "
                       "document; scanned pages need OCR before upload.", "error")
             else:
-                position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
-                    FROM anniversary_history_stories""").fetchone()[0]
-                conn.execute("""INSERT INTO anniversary_history_stories
-                    (title,body,source,imported_from,published,position,uploaded_by,created)
-                    VALUES(?,?,?,?,0,?,?,?)""",
-                             (title[:200], body, request.form.get("source", "").strip()[:500],
-                              secure_filename(document.filename)[:255], position, g.user["username"],
-                              datetime.utcnow().isoformat(timespec="seconds")))
-                conn.commit()
-                flash("Story text was imported as a private draft for review.", "ok")
+                try:
+                    position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+                        FROM anniversary_history_stories""").fetchone()[0]
+                    conn.execute("""INSERT INTO anniversary_history_stories
+                        (title,body,source,imported_from,document_filename,document_mimetype,document_thumbnail,
+                         published,position,uploaded_by,created)
+                        VALUES(?,?,?,?,?,?,?,0,?,?,?)""",
+                                 (title[:200], body, request.form.get("source", "").strip()[:500],
+                                  original_name, stored_name, mimetype, thumbnail, position, g.user["username"],
+                                  datetime.utcnow().isoformat(timespec="seconds")))
+                    conn.commit()
+                except Exception:
+                    try:
+                        os.remove(os.path.join(app.config["UPLOAD_DIR"], stored_name))
+                    except OSError:
+                        pass
+                    if thumbnail:
+                        try:
+                            os.remove(os.path.join(app.config["UPLOAD_DIR"], thumbnail))
+                        except OSError:
+                            pass
+                    raise
+                flash("The original document and searchable text were imported as a private draft "
+                      "for review.", "ok")
         return redirect(url_for("anniversary_history_stories"))
 
     @app.route("/65th-anniversary/history/stories/<int:story_id>/save", methods=["POST"])
@@ -2783,9 +2840,20 @@ def create_app(config=None):
     @need("admin")
     def anniversary_history_story_delete(story_id):
         conn = db()
-        if not conn.execute("SELECT 1 FROM anniversary_history_stories WHERE id=?",
-                            (story_id,)).fetchone():
-            abort(404)
+        story = conn.execute("SELECT * FROM anniversary_history_stories WHERE id=?",
+                             (story_id,)).fetchone() or abort(404)
+        if story["document_filename"]:
+            for filename in (story["document_filename"], story["document_thumbnail"]):
+                if not filename:
+                    continue
+                try:
+                    os.remove(os.path.join(app.config["UPLOAD_DIR"], os.path.basename(filename)))
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    flash("The original document files could not be removed from storage. Please "
+                          "try again.", "error")
+                    return redirect(url_for("anniversary_history_stories"))
         conn.execute("DELETE FROM anniversary_history_stories WHERE id=?", (story_id,))
         conn.commit()
         flash("Historical story deleted.", "ok")
@@ -6628,25 +6696,58 @@ def create_app(config=None):
 
     def anniversary_story_document(f):
         ext = f.filename.rsplit(".", 1)[-1].lower() if f and f.filename and "." in f.filename else ""
-        title = os.path.splitext(secure_filename(f.filename))[0].replace("_", " ").replace("-", " ").strip().title()
+        original_name = secure_filename(f.filename)[:255]
+        title = os.path.splitext(original_name)[0].replace("_", " ").replace("-", " ").strip().title()
+        raw = f.stream.read(25 * 1024 * 1024 + 1)
+        if len(raw) > 25 * 1024 * 1024:
+            raise ValueError("Document is too large.")
         if ext == "pdf":
             from pypdf import PdfReader
-            raw = f.stream.read(25 * 1024 * 1024)
             reader = PdfReader(io.BytesIO(raw))
             if len(reader.pages) > 200:
                 raise ValueError("PDF has too many pages.")
             text = "\n\n".join((page.extract_text() or "").strip() for page in reader.pages).strip()
         elif ext == "docx":
-            text = docx_text(io.BytesIO(f.stream.read(25 * 1024 * 1024))).strip()
+            text = docx_text(io.BytesIO(raw)).strip()
         elif ext == "doc":
             with tempfile.NamedTemporaryFile(suffix=".doc") as tmp:
-                f.save(tmp.name)
+                tmp.write(raw)
+                tmp.flush()
                 text = doc_text(tmp.name).strip()
         else:
             raise ValueError("Use a PDF or Word document.")
         if not text:
             raise ValueError("No readable text was found.")
-        return title or "Imported historical story", text[:200000]
+        mimetypes = {
+            "pdf": "application/pdf",
+            "doc": "application/msword",
+            "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        }
+        stored_name = f"anniversary_story_{uuid.uuid4().hex}.{ext}"
+        with open(os.path.join(app.config["UPLOAD_DIR"], stored_name), "xb") as out:
+            out.write(raw)
+        thumbnail = ""
+        if ext == "pdf":
+            thumbnail = f"anniversary_story_{uuid.uuid4().hex}_preview.png"
+            try:
+                import fitz
+                with fitz.open(stream=raw, filetype="pdf") as document:
+                    if not document.page_count:
+                        raise ValueError("PDF has no pages.")
+                    pixmap = document[0].get_pixmap(dpi=120, alpha=False)
+                    pixmap.save(os.path.join(app.config["UPLOAD_DIR"], thumbnail))
+            except Exception:
+                try:
+                    os.remove(os.path.join(app.config["UPLOAD_DIR"], stored_name))
+                except OSError:
+                    pass
+                try:
+                    os.remove(os.path.join(app.config["UPLOAD_DIR"], thumbnail))
+                except OSError:
+                    pass
+                raise
+        return (title or "Imported historical story", text[:200000], original_name,
+                stored_name, mimetypes[ext], thumbnail)
 
     @app.route("/admin/anniversary", methods=["GET", "POST"])
     @app.route("/65th-anniversary/admin", methods=["GET", "POST"])
@@ -6912,22 +7013,39 @@ def create_app(config=None):
                 else:
                     from pypdf.errors import PyPdfError
                     try:
-                        title, body = anniversary_story_document(document)
-                    except (ValueError, OSError, EOFError, zipfile.BadZipFile, KeyError,
+                        title, body, original_name, stored_name, mimetype, thumbnail = anniversary_story_document(document)
+                    except (ImportError, ValueError, OSError, EOFError, RuntimeError, zipfile.BadZipFile, KeyError,
                             ElementTree.ParseError, subprocess.SubprocessError, PyPdfError):
                         flash("The document could not be read. Use a text-based PDF or a valid Word "
                               "document; scanned pages need OCR before upload.", "error")
                     else:
-                        position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
-                            FROM anniversary_history_stories""").fetchone()[0]
-                        conn.execute("""INSERT INTO anniversary_history_stories
-                            (title,body,source,imported_from,published,position,uploaded_by,created)
-                            VALUES(?,?,?,?,0,?,?,?)""",
-                                     (title[:200], body, request.form.get("source", "").strip()[:500],
-                                      secure_filename(document.filename)[:255], position,
-                                      g.user["username"], datetime.utcnow().isoformat(timespec="seconds")))
-                        conn.commit()
-                        flash("Story text imported as a private draft. Review and edit it before publishing.", "ok")
+                        try:
+                            position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+                                FROM anniversary_history_stories""").fetchone()[0]
+                            conn.execute("""INSERT INTO anniversary_history_stories
+                                (title,body,source,imported_from,document_filename,document_mimetype,
+                                 document_thumbnail,
+                                 published,position,uploaded_by,created)
+                                VALUES(?,?,?,?,?,?,?,0,?,?,?)""",
+                                         (title[:200], body,
+                                          request.form.get("source", "").strip()[:500],
+                                          original_name, stored_name, mimetype, thumbnail, position,
+                                          g.user["username"],
+                                          datetime.utcnow().isoformat(timespec="seconds")))
+                            conn.commit()
+                        except Exception:
+                            try:
+                                os.remove(os.path.join(app.config["UPLOAD_DIR"], stored_name))
+                            except OSError:
+                                pass
+                            if thumbnail:
+                                try:
+                                    os.remove(os.path.join(app.config["UPLOAD_DIR"], thumbnail))
+                                except OSError:
+                                    pass
+                            raise
+                        flash("The original document and searchable text were imported as a private "
+                              "draft for review.", "ok")
             elif action == "save_history_story":
                 story_id = int(request.form.get("story_id", 0))
                 story = conn.execute("SELECT * FROM anniversary_history_stories WHERE id=?",
@@ -6959,9 +7077,21 @@ def create_app(config=None):
                     flash("Historical story saved.", "ok")
             elif action == "delete_history_story":
                 story_id = int(request.form.get("story_id", 0))
-                if not conn.execute("SELECT 1 FROM anniversary_history_stories WHERE id=?",
-                                    (story_id,)).fetchone():
-                    abort(404)
+                story = conn.execute("SELECT * FROM anniversary_history_stories WHERE id=?",
+                                     (story_id,)).fetchone() or abort(404)
+                if story["document_filename"]:
+                    for filename in (story["document_filename"], story["document_thumbnail"]):
+                        if not filename:
+                            continue
+                        try:
+                            os.remove(os.path.join(app.config["UPLOAD_DIR"],
+                                                   os.path.basename(filename)))
+                        except FileNotFoundError:
+                            pass
+                        except OSError:
+                            flash("The original document files could not be removed from storage. "
+                                  "Please try again.", "error")
+                            return redirect(url_for("anniversary_admin", section=admin_section))
                 conn.execute("DELETE FROM anniversary_history_stories WHERE id=?", (story_id,))
                 conn.commit()
                 flash("Historical story deleted.", "ok")

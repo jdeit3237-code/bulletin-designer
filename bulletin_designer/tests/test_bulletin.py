@@ -237,11 +237,36 @@ def test_anniversary_admin_can_upload_and_manage_concepts(app):
     conn.close()
 
 
-def test_anniversary_admin_can_import_history_photos_and_stories(app):
+def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatch):
     import sqlite3
+    import sys
+    import types
     import zipfile
 
     from reportlab.pdfgen import canvas
+
+    class FakePdfPixmap:
+        def save(self, path):
+            with open(path, "wb") as output:
+                output.write(_card(600, 800, "white").getvalue())
+
+    class FakePdfDocument:
+        page_count = 1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def __getitem__(self, _):
+            return self
+
+        def get_pixmap(self, **_):
+            return FakePdfPixmap()
+
+    monkeypatch.setitem(sys.modules, "fitz", types.SimpleNamespace(
+        open=lambda **_: FakePdfDocument()))
 
     admin = setup_admin(app)
     contributor = register_user(app, admin, "history@example.org", "anniversary",
@@ -336,6 +361,7 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app):
     pdf_canvas.drawString(72, 720, "Imported PDF history story text")
     pdf_canvas.save()
     pdf.seek(0)
+    pdf_bytes = pdf.getvalue()
     imported_pdf = contributor.post("/65th-anniversary/history/stories/import", data={
         "story_document": (pdf, "parish-history.pdf"),
         "source": "Anniversary committee", "csrf": tok(contributor, stories_page),
@@ -343,6 +369,48 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app):
     assert "imported as a private draft" in imported_pdf.text
     assert "Imported PDF history story text" in imported_pdf.text
     assert "Imported PDF history story text" not in app.test_client().get(stories_page).text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    pdf_story = conn.execute("""SELECT id,title,body,document_filename,document_mimetype,
+        document_thumbnail
+        FROM anniversary_history_stories WHERE imported_from='parish-history.pdf'""").fetchone()
+    conn.close()
+    pdf_story_id, pdf_title, pdf_body, pdf_filename, pdf_mimetype, pdf_thumbnail = pdf_story
+    pdf_path = os.path.join(app.config["UPLOAD_DIR"], pdf_filename)
+    thumbnail_path = os.path.join(app.config["UPLOAD_DIR"], pdf_thumbnail)
+    assert pdf_mimetype == "application/pdf"
+    assert os.path.exists(pdf_path)
+    assert os.path.exists(thumbnail_path)
+    assert open(thumbnail_path, "rb").read(8) == b"\x89PNG\r\n\x1a\n"
+    assert open(pdf_path, "rb").read() == pdf_bytes
+    pdf_url = f"/65th-anniversary/history/stories/{pdf_story_id}/document"
+    thumbnail_url = f"/65th-anniversary/history/stories/{pdf_story_id}/thumbnail"
+    assert app.test_client().get(pdf_url).status_code == 404
+    assert app.test_client().get(thumbnail_url).status_code == 404
+    contributor_pdf = contributor.get(pdf_url)
+    assert contributor_pdf.status_code == 200
+    assert contributor_pdf.data == pdf_bytes
+    assert contributor_pdf.headers["Content-Disposition"].startswith("inline")
+    assert contributor.get(thumbnail_url).data.startswith(b"\x89PNG")
+    contributor_download = contributor.get(pdf_url + "?download=1")
+    assert contributor_download.headers["Content-Disposition"].startswith("attachment")
+
+    published_pdf = admin.post(f"/65th-anniversary/history/stories/{pdf_story_id}/save", data={
+        "title": pdf_title, "body": pdf_body, "story_date": "2018-10-19",
+        "source": "Anniversary committee", "position": "2", "published": "1",
+        "csrf": tok(admin, stories_page),
+    }, follow_redirects=True)
+    assert "Historical story saved" in published_pdf.text
+    assert "View PDF" in published_pdf.text
+    assert "Download original" in published_pdf.text
+    assert "Click preview to view the full PDF" in published_pdf.text
+    public_pdf = app.test_client().get(pdf_url)
+    assert public_pdf.status_code == 200 and public_pdf.data == pdf_bytes
+    assert app.test_client().get(thumbnail_url).data.startswith(b"\x89PNG")
+    searchable = app.test_client().get(stories_page + "?q=Imported+PDF+history")
+    assert "Parish History" in searchable.text
+    assert "View PDF" in searchable.text
+    assert "Download PDF" in searchable.text
+    assert "Read searchable text" in searchable.text
 
     docx = io.BytesIO()
     with zipfile.ZipFile(docx, "w") as archive:
@@ -357,6 +425,15 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app):
     }, content_type="multipart/form-data", follow_redirects=True)
     assert "imported as a private draft" in imported_word.text
     assert "Imported Word history story text" in imported_word.text
+
+    deleted_pdf = admin.post(f"/65th-anniversary/history/stories/{pdf_story_id}/delete", data={
+        "csrf": tok(admin, stories_page),
+    }, follow_redirects=True)
+    assert "Historical story deleted" in deleted_pdf.text
+    assert not os.path.exists(pdf_path)
+    assert not os.path.exists(thumbnail_path)
+    assert app.test_client().get(pdf_url).status_code == 404
+    assert app.test_client().get(thumbnail_url).status_code == 404
 
     deleted = admin.post(f"/65th-anniversary/history/photos/{second_photo_id}/delete", data={
         "csrf": tok(admin, photos_page),

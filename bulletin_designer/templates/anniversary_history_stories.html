@@ -41,7 +41,7 @@
           <label for="story-document">Story document</label>
           <input id="story-document" name="story_document" type="file"
             accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required>
-          <p class="small">Text is extracted into an editable private draft. Text-based PDFs work best; scanned pages need OCR first.</p>
+          <p class="small">The original document is preserved for viewing or download, and its text is extracted into a searchable, editable transcript. Text-based PDFs work best; scanned pages need OCR first.</p>
           <label for="imported-story-source">Source or credit (optional)</label>
           <input id="imported-story-source" name="source" type="text" maxlength="500">
           <p><button class="btn">Import story for review</button></p>
@@ -63,15 +63,56 @@
           <h3>{{ story.title }}</h3>
           {% if story.story_date %}<time datetime="{{ story.story_date }}">{{ long_date(story.story_date) }}</time>{% endif %}
         </header>
+        {% if story.document_filename %}
+        {% if story.document_thumbnail %}
+        <a class="history-pdf-preview" href="{{ url_for('anniversary_history_story_document', story_id=story.id) }}"
+          target="_blank" rel="noopener" aria-label="View PDF: {{ story.title }}">
+          <img src="{{ url_for('anniversary_history_story_thumbnail', story_id=story.id) }}"
+            alt="First-page preview of {{ story.title }}" loading="lazy">
+          <span>Click preview to view the full PDF</span>
+        </a>
+        {% endif %}
+        <div class="history-document-actions">
+          {% if story.document_mimetype == 'application/pdf' %}
+          <a class="btn" href="{{ url_for('anniversary_history_story_document', story_id=story.id) }}"
+            target="_blank" rel="noopener">View PDF</a>
+          {% endif %}
+          <a class="btn secondary" href="{{ url_for('anniversary_history_story_document', story_id=story.id, download=1) }}">Download {{ 'PDF' if story.document_mimetype == 'application/pdf' else 'original document' }}</a>
+        </div>
+        <details class="history-story-transcript">
+          <summary>Read searchable text</summary>
+          <div class="history-story-body">{{ story.body }}</div>
+        </details>
+        {% else %}
         <div class="history-story-body">{{ story.body }}</div>
+        {% endif %}
         {% if story.source %}<p class="history-story-source">Source: {{ story.source }}</p>{% endif %}
       {% else %}
         <form method="post" action="{{ url_for('anniversary_history_story_save', story_id=story.id) }}">
           <input type="hidden" name="csrf" value="{{ csrf() }}">
           <label for="story-title-{{ story.id }}">Story title</label>
           <input id="story-title-{{ story.id }}" name="title" type="text" maxlength="200" value="{{ story.title }}" required>
-          <label for="story-body-{{ story.id }}">Story text</label>
+          {% if story.document_filename %}
+          {% if story.document_thumbnail %}
+          <a class="history-pdf-preview history-pdf-preview-edit" href="{{ url_for('anniversary_history_story_document', story_id=story.id) }}"
+            target="_blank" rel="noopener" aria-label="View PDF: {{ story.title }}">
+            <img src="{{ url_for('anniversary_history_story_thumbnail', story_id=story.id) }}"
+              alt="First-page preview of {{ story.title }}" loading="lazy">
+            <span>Click preview to view the full PDF</span>
+          </a>
+          {% endif %}
+          <div class="history-document-actions">
+            {% if story.document_mimetype == 'application/pdf' %}
+            <a class="btn" href="{{ url_for('anniversary_history_story_document', story_id=story.id) }}"
+              target="_blank" rel="noopener">View PDF</a>
+            {% endif %}
+            <a class="btn secondary" href="{{ url_for('anniversary_history_story_document', story_id=story.id, download=1) }}">Download original</a>
+            <span class="small">Original file: {{ story.imported_from }}</span>
+          </div>
+          {% endif %}
+          <label for="story-body-{{ story.id }}">{{ 'Searchable transcript' if story.document_filename else 'Story text' }}</label>
           <textarea id="story-body-{{ story.id }}" name="body" rows="14" required>{{ story.body }}</textarea>
+          {% if story.document_filename %}<p class="small">Editing this transcript improves search and accessibility without changing the original document.</p>{% endif %}
           <label for="story-date-{{ story.id }}">Date represented by the story (optional)</label>
           <input id="story-date-{{ story.id }}" name="story_date" type="date" value="{{ story.story_date }}">
           <label for="story-source-{{ story.id }}">Source or credit (optional)</label>

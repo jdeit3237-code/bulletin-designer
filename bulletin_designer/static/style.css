@@ -779,6 +779,21 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .history-story-list article time { color: var(--ann-blue); font-weight: bold; }
 .history-story-body { margin-top: 1em; white-space: pre-line; line-height: 1.65; }
 .history-story-source { margin-bottom: 0; color: #405d75; font-style: italic; }
+.history-pdf-preview { display: block; width: min(100%, 26em); margin: 1.2em 0; padding: .65em;
+  color: var(--ann-navy); border: 2px solid var(--ann-gold); border-radius: 12px; background: #fff;
+  text-align: center; text-decoration: none; box-shadow: 0 5px 16px rgba(6,43,79,.12); }
+.history-pdf-preview:hover, .history-pdf-preview:focus-visible { transform: translateY(-2px);
+  box-shadow: 0 9px 22px rgba(6,43,79,.2); }
+.history-pdf-preview img { display: block; width: 100%; max-height: 34em; object-fit: contain;
+  border: 1px solid var(--ann-line); background: #f4f1e8; }
+.history-pdf-preview span { display: block; padding: .65em .25em .15em; font-weight: bold; }
+.history-pdf-preview-edit { width: min(100%, 18em); }
+.history-document-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .7em; margin: 1em 0; }
+.history-document-actions .small { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+.history-story-transcript { margin-top: 1em; padding: .8em 1em; border: 1px solid var(--ann-line);
+  border-radius: 10px; background: var(--ann-cream); }
+.history-story-transcript summary { color: var(--ann-navy); font-weight: bold; cursor: pointer; }
+.history-story-transcript[open] summary { padding-bottom: .7em; border-bottom: 1px solid var(--ann-line); }
 .admin-add-event { margin: 1.5em 0 2.5em; padding: 1em; border: 2px solid var(--line); border-radius: 8px; }
 .history-gathering-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.4em; }
 .history-gathering-links a { display: flex; min-height: 13em; flex-direction: column; justify-content: center;
