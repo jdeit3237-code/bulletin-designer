@@ -7,29 +7,10 @@
     <p>Compare the submitted concepts below. A final anniversary logo has not been selected unless a published result appears on this page.</p>
   </header>
 
-  <div class="concept-grid">
-    {% for concept in concepts %}
-    <figure>
-      <img src="{{ anniversary_concept_url(concept) }}" alt="{{ concept.alt }}" loading="lazy">
-      <figcaption><strong>{{ concept.title }}</strong><span>{{ concept.description or 'Anniversary design concept.' }}</span></figcaption>
-    </figure>
-    {% else %}
-    <p>No anniversary concepts have been published yet.</p>
-    {% endfor %}
-  </div>
-
-  {% if results and results[0].vote_count %}
-  <section class="anniversary-vote-result" aria-labelledby="published-result">
-    <p class="eyebrow">Approved result</p>
-    <h2 id="published-result">{{ results[0].title }}</h2>
-    <p>The anniversary voting result has been reviewed and published by an administrator.</p>
-  </section>
-  {% endif %}
-
   <section class="anniversary-vote" id="vote" aria-labelledby="vote-heading">
     <p class="eyebrow">Approved-user ballot</p>
     <h2 id="vote-heading">Choose your top three favorites</h2>
-    {% if has_anniversary_access() %}
+    {% if has_logo_vote() %}
       {% if concepts|length >= 3 %}
       <p>Rank three different concepts. Your choices remain private, and only administrators can see results until an administrator publishes the final result.</p>
       <form method="post" action="{{ url_for('anniversary_vote') }}" class="anniversary-ballot">
@@ -49,15 +30,34 @@
       <p>Voting will open when at least three concepts are available.</p>
       {% endif %}
     {% else %}
-    <p>Voting is available to approved users with Anniversary Page Access.</p>
+    <p>Voting is available to users who have the Logo Vote permission.</p>
     {% if g.user %}
-    <p>Ask an administrator to add Anniversary Page Access to your existing account.</p>
+    <p>Ask an administrator to enable Logo Vote for your account.</p>
     {% else %}
     <p><a class="btn anniversary-jump" href="{{ url_for('login') }}">Sign in to vote</a></p>
     <p><a href="{{ url_for('anniversary_register') }}">Request an Anniversary account</a></p>
     {% endif %}
     {% endif %}
   </section>
+
+  <div class="concept-grid">
+    {% for concept in concepts %}
+    <figure>
+      <img src="{{ anniversary_concept_url(concept) }}" alt="{{ concept.alt }}" loading="lazy">
+      <figcaption><strong>{{ concept.title }}</strong><span>{{ concept.description or 'Anniversary design concept.' }}</span></figcaption>
+    </figure>
+    {% else %}
+    <p>No anniversary concepts have been published yet.</p>
+    {% endfor %}
+  </div>
+
+  {% if results and results[0].vote_count %}
+  <section class="anniversary-vote-result" aria-labelledby="published-result">
+    <p class="eyebrow">Approved result</p>
+    <h2 id="published-result">{{ results[0].title }}</h2>
+    <p>The anniversary voting result has been reviewed and published by an administrator.</p>
+  </section>
+  {% endif %}
 
   <section class="upload-ready-placeholder">
     <h2>Future anniversary graphics</h2>

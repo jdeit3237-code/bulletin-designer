@@ -5,10 +5,11 @@
 <h2>Who has an account</h2>
 <table>
   <caption class="small">{{ users|length }} user{{ '' if users|length == 1 else 's' }}. "Online" means active in the last 10 minutes. Times are Eastern.</caption>
-  <thead><tr><th scope="col">Name</th><th scope="col">Email / sign-in</th><th scope="col">Bulletin access</th><th scope="col">Anniversary access</th><th scope="col">Verified</th><th scope="col">Status</th><th scope="col">Last sign-in</th></tr></thead>
+  <thead><tr><th scope="col">Name</th><th scope="col">Email / sign-in</th><th scope="col">Bulletin access</th><th scope="col">Anniversary access</th><th scope="col">Logo vote</th><th scope="col">Verified</th><th scope="col">Status</th><th scope="col">Last sign-in</th></tr></thead>
   <tbody>{% for u in users %}
     <tr><td>{{ u.display_name }}</td><td>{{ u.email or u.username }}</td><td>{{ u.role|rolename }}</td>
       <td>{{ 'Yes' if u.anniversary_access or u.role == 'anniversary' else 'No' }}</td>
+      <td>{{ 'Yes' if u.role == 'admin' or u.logo_vote else 'No' }}</td>
       <td>{{ 'Yes' if info[u.id].verified else 'No' }}</td>
       <td>{{ '● Online now' if info[u.id].online and info[u.id].active else 'Offline' }} &middot; {{ info[u.id].state }}</td>
       <td>{{ info[u.id].last }}</td></tr>
@@ -29,8 +30,11 @@
         {{ 'checked' if u.anniversary_access or u.role == 'anniversary' }}
         {{ 'disabled' if u.id == g.user.id or u.role == 'anniversary' }}>
         Allow this account to use approved Anniversary member features</label>
+      <label><input type="checkbox" name="logo_vote" value="1"
+        {{ 'checked' if u.logo_vote or u.role == 'admin' }}
+        {{ 'disabled' if u.id == g.user.id or u.role == 'admin' }}>
+        Logo Vote: allow this person to vote for an anniversary graphic</label>
       <ul class="small">
-        <li>Vote for anniversary graphics</li>
         <li>Submit ministry ideas for review</li>
         <li>Use the same email and password for both Bulletin and Anniversary access</li>
       </ul>
@@ -79,8 +83,8 @@
   <fieldset>
     <legend>Anniversary Page Access</legend>
     <label><input type="checkbox" name="anniversary_access" value="1"> Also allow this account to use Anniversary member features</label>
+    <label><input type="checkbox" name="logo_vote" value="1"> Logo Vote: allow this person to vote for an anniversary graphic</label>
     <ul class="small">
-      <li>Vote for anniversary graphics</li>
       <li>Submit ministry ideas for review</li>
       <li>Use one account for both sites</li>
     </ul>

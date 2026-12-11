@@ -31,10 +31,10 @@
 
 {% if g.user.role == 'admin' and admin_section in ('users', 'all') %}
 <h2>Anniversary user base</h2>
-<p>These accounts can vote and submit ministry ideas. Bulletin users retain their Bulletin access level and use the same sign-in.</p>
+<p>These accounts have Anniversary Page Access. Logo voting can be enabled separately. Bulletin users retain their Bulletin access level and use the same sign-in.</p>
 <div class="table-scroll">
 <table>
-  <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Bulletin level</th><th scope="col">Status</th><th scope="col">Activity</th><th scope="col">Action</th></tr></thead>
+  <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Bulletin level</th><th scope="col">Status</th><th scope="col">Logo vote</th><th scope="col">Activity</th><th scope="col">Action</th></tr></thead>
   <tbody>
   {% for user in anniversary_users %}
     <tr>
@@ -42,11 +42,14 @@
       <td>{{ user.email or user.username }}</td>
       <td>{{ user.role|rolename }}</td>
       <td>{{ 'Approved' if user.active else 'Awaiting approval / inactive' }}</td>
+      <td>{{ 'Yes' if user.logo_vote else 'No' }}</td>
       <td>{{ user.vote_count }} ranking choice{{ '' if user.vote_count == 1 else 's' }}; {{ user.idea_count }} ministry idea{{ '' if user.idea_count == 1 else 's' }}</td>
       <td>
         <form method="post">
           <input type="hidden" name="csrf" value="{{ csrf() }}">
           <input type="hidden" name="user_id" value="{{ user.id }}">
+          <label><input type="checkbox" name="logo_vote" value="1" {{ 'checked' if user.logo_vote }}> Logo Vote</label>
+          <button class="btn secondary" name="action" value="save_anniversary_permissions">Save permissions</button>
           {% if user.role != 'anniversary' %}
           <button class="btn secondary" name="action" value="deactivate_anniversary_user">Remove Anniversary access</button>
           {% elif user.active %}
@@ -62,7 +65,7 @@
       </td>
     </tr>
   {% else %}
-    <tr><td colspan="6">No Anniversary accounts or Bulletin users with Anniversary access yet.</td></tr>
+    <tr><td colspan="7">No Anniversary accounts or Bulletin users with Anniversary access yet.</td></tr>
   {% endfor %}
   </tbody>
 </table>
