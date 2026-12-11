@@ -81,7 +81,7 @@ def test_anniversary_page_is_public_with_seeded_events(app):
     assert "Tuesday, January 12, 2027" in page.text
     assert "Friday, May 21, 2027" in page.text
     assert page.text.count("RSVP for this event") == 2
-    assert "History &amp; Photos" in page.text
+    assert ">Stories</a>" in page.text and ">Photos</a>" in page.text
     assert "Back to Bulletin" in page.text
     assert "anniversary/logo-concept-2.png" in page.text
     assert 'class="anniversary-header"' in page.text
@@ -89,15 +89,20 @@ def test_anniversary_page_is_public_with_seeded_events(app):
     rsvp = client.get("/65th-anniversary/rsvp")
     graphics = client.get("/65th-anniversary/graphics")
     history = client.get("/65th-anniversary/history")
+    stories = client.get("/65th-anniversary/history/stories")
+    photos = client.get("/65th-anniversary/history/photos")
     ministries = client.get("/65th-anniversary/ministries")
-    assert rsvp.status_code == graphics.status_code == history.status_code == ministries.status_code == 200
+    assert rsvp.status_code == graphics.status_code == history.status_code == stories.status_code == photos.status_code == ministries.status_code == 200
     assert rsvp.text.count("<form") == 2
     assert "Concept 1" in graphics.text and "Concept 2" in graphics.text and "Concept 3" in graphics.text
     assert "anniversary/logo-concept-1.png" in graphics.text
     assert "anniversary/logo-concept-2.png" in graphics.text
     assert "anniversary/logo-concept-3.png" in graphics.text
-    assert "Historical photo gallery" in history.text
-    assert "No historical claims will be published" in history.text
+    assert "Parish History Gathering" in history.text
+    assert "Historical Stories &amp; Milestones" in history.text
+    assert "Historical Photo Gallery" in history.text
+    assert "Search stories" in stories.text
+    assert "Search photos" in photos.text
     assert "throughout 2027" in page.text
     assert "Music" in ministries.text and "Knights of Columbus" in ministries.text
 
@@ -239,76 +244,105 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app):
     from reportlab.pdfgen import canvas
 
     admin = setup_admin(app)
-    history_admin = "/65th-anniversary/admin/history"
-    page = admin.get(history_admin)
-    assert page.status_code == 200
-    assert "Import historical photos" in page.text
-    assert "Write a story manually" in page.text
-    assert "Import a PDF or Word document" in page.text
+    contributor = register_user(app, admin, "history@example.org", "anniversary",
+                                anniversary_access=True)
+    photos_page = "/65th-anniversary/history/photos"
+    stories_page = "/65th-anniversary/history/stories"
 
-    imported_photos = admin.post(history_admin, data={
-        "action": "import_history_photos",
+    section = admin.post("/65th-anniversary/history/sections", data={
+        "action": "add", "name": "Early parish years",
+        "csrf": tok(admin, photos_page),
+    }, follow_redirects=True)
+    assert "Early parish years" in section.text
+
+    imported_photos = contributor.post("/65th-anniversary/history/photos/upload", data={
         "source": "Parish archive",
+        "section_id": "1",
         "history_photos": [
             (_card(1200, 800, "navy"), "first-photo.png"),
             (_card(800, 1200, "gold"), "second-photo.png"),
         ],
-        "csrf": tok(admin, history_admin),
+        "csrf": tok(contributor, photos_page),
     }, content_type="multipart/form-data", follow_redirects=True)
-    assert "Imported 2 historical photos" in imported_photos.text
-    assert "Private draft" in imported_photos.text
+    assert "Submitted 2 historical photos" in imported_photos.text
+    assert "Private draft awaiting review" in imported_photos.text
     assert "First Photo" in imported_photos.text
-    assert "First Photo" not in app.test_client().get("/65th-anniversary/history").text
+    assert "First Photo" not in app.test_client().get(photos_page).text
 
     conn = sqlite3.connect(app.config["DATABASE"])
-    photo_rows = conn.execute("""SELECT id, filename FROM anniversary_history_photos
+    photo_rows = conn.execute("""SELECT id, filename, section_id FROM anniversary_history_photos
         ORDER BY id""").fetchall()
     conn.close()
     assert len(photo_rows) == 2
-    first_photo_id, first_filename = photo_rows[0]
-    second_photo_id, second_filename = photo_rows[1]
+    first_photo_id, first_filename, first_section = photo_rows[0]
+    second_photo_id, second_filename, _ = photo_rows[1]
+    assert first_section == 1
     assert os.path.exists(os.path.join(app.config["UPLOAD_DIR"], first_filename))
     assert app.test_client().get(f"/65th-anniversary/history/photos/{first_photo_id}").status_code == 404
-    assert admin.get(f"/65th-anniversary/history/photos/{first_photo_id}").status_code == 200
+    assert contributor.get(f"/65th-anniversary/history/photos/{first_photo_id}").status_code == 200
+    assert contributor.post(f"/65th-anniversary/history/photos/{first_photo_id}/delete", data={
+        "csrf": tok(contributor, photos_page),
+    }).status_code == 403
 
-    published_photo = admin.post(history_admin, data={
-        "action": "save_history_photo", "photo_id": str(first_photo_id),
+    published_photo = admin.post(f"/65th-anniversary/history/photos/{first_photo_id}/save", data={
         "title": "Parish gathering", "alt": "Parishioners gathered outside the church",
         "caption": "A verified parish gathering.", "photo_date": "1985-04-14",
-        "source": "Parish archive", "position": "2", "published": "1",
-        "csrf": tok(admin, history_admin),
+        "source": "Parish archive", "section_id": "1", "position": "2", "published": "1",
+        "csrf": tok(admin, photos_page),
     }, follow_redirects=True)
     assert "Historical photo saved" in published_photo.text
-    public_history = app.test_client().get("/65th-anniversary/history")
+    public_history = app.test_client().get(photos_page)
     assert "Parish gathering" in public_history.text
     assert "Sunday, April 14, 1985" in public_history.text
     assert "A verified parish gathering." in public_history.text
+    assert "Early parish years" in public_history.text
     assert app.test_client().get(f"/65th-anniversary/history/photos/{first_photo_id}").status_code == 200
 
-    manual_story = admin.post(history_admin, data={
-        "action": "add_history_story", "title": "A parish milestone",
-        "body": "Verified first paragraph.\n\nVerified second paragraph.",
-        "story_date": "1990-06-01", "source": "Parish records", "published": "1",
-        "csrf": tok(admin, history_admin),
+    favorite = contributor.post(f"/65th-anniversary/history/photos/{first_photo_id}/favorite", data={
+        "back": photos_page, "csrf": tok(contributor, photos_page),
     }, follow_redirects=True)
-    assert "Historical story added" in manual_story.text
-    public_history = app.test_client().get("/65th-anniversary/history")
-    assert "A parish milestone" in public_history.text
-    assert "Verified first paragraph." in public_history.text
-    assert "Friday, June 1, 1990" in public_history.text
+    assert "★ Favorited" in favorite.text
+    favorites = contributor.get(photos_page + "?favorites=1")
+    assert "Parish gathering" in favorites.text
+    assert contributor.get(photos_page + "?q=Parish+gathering").text.count("Parish gathering") >= 1
+
+    manual_story = contributor.post("/65th-anniversary/history/stories/add", data={
+        "title": "A parish milestone",
+        "body": "Verified first paragraph.\n\nVerified second paragraph.",
+        "story_date": "1990-06-01", "source": "Parish records",
+        "csrf": tok(contributor, stories_page),
+    }, follow_redirects=True)
+    assert "submitted as a private draft" in manual_story.text
+    assert "A parish milestone" not in app.test_client().get(stories_page).text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    story_id = conn.execute("SELECT id FROM anniversary_history_stories ORDER BY id LIMIT 1").fetchone()[0]
+    conn.close()
+    assert contributor.post(f"/65th-anniversary/history/stories/{story_id}/delete", data={
+        "csrf": tok(contributor, stories_page),
+    }).status_code == 403
+    published_story = admin.post(f"/65th-anniversary/history/stories/{story_id}/save", data={
+        "title": "A parish milestone", "body": "Verified first paragraph.\n\nVerified second paragraph.",
+        "story_date": "1990-06-01", "source": "Parish records", "position": "1",
+        "published": "1", "csrf": tok(admin, stories_page),
+    }, follow_redirects=True)
+    assert "Historical story saved" in published_story.text
+    public_stories = app.test_client().get(stories_page)
+    assert "A parish milestone" in public_stories.text
+    assert "Verified first paragraph." in public_stories.text
+    assert "Friday, June 1, 1990" in public_stories.text
 
     pdf = io.BytesIO()
     pdf_canvas = canvas.Canvas(pdf)
     pdf_canvas.drawString(72, 720, "Imported PDF history story text")
     pdf_canvas.save()
     pdf.seek(0)
-    imported_pdf = admin.post(history_admin, data={
-        "action": "import_history_story", "story_document": (pdf, "parish-history.pdf"),
-        "source": "Anniversary committee", "csrf": tok(admin, history_admin),
+    imported_pdf = contributor.post("/65th-anniversary/history/stories/import", data={
+        "story_document": (pdf, "parish-history.pdf"),
+        "source": "Anniversary committee", "csrf": tok(contributor, stories_page),
     }, content_type="multipart/form-data", follow_redirects=True)
-    assert "Story text imported as a private draft" in imported_pdf.text
+    assert "imported as a private draft" in imported_pdf.text
     assert "Imported PDF history story text" in imported_pdf.text
-    assert "Imported PDF history story text" not in app.test_client().get("/65th-anniversary/history").text
+    assert "Imported PDF history story text" not in app.test_client().get(stories_page).text
 
     docx = io.BytesIO()
     with zipfile.ZipFile(docx, "w") as archive:
@@ -317,16 +351,15 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app):
               <w:body><w:p><w:r><w:t>Imported Word history story text</w:t></w:r></w:p></w:body>
             </w:document>""")
     docx.seek(0)
-    imported_word = admin.post(history_admin, data={
-        "action": "import_history_story", "story_document": (docx, "anniversary-memories.docx"),
-        "source": "", "csrf": tok(admin, history_admin),
+    imported_word = contributor.post("/65th-anniversary/history/stories/import", data={
+        "story_document": (docx, "anniversary-memories.docx"),
+        "source": "", "csrf": tok(contributor, stories_page),
     }, content_type="multipart/form-data", follow_redirects=True)
-    assert "Story text imported as a private draft" in imported_word.text
+    assert "imported as a private draft" in imported_word.text
     assert "Imported Word history story text" in imported_word.text
 
-    deleted = admin.post(history_admin, data={
-        "action": "delete_history_photo", "photo_id": str(second_photo_id),
-        "csrf": tok(admin, history_admin),
+    deleted = admin.post(f"/65th-anniversary/history/photos/{second_photo_id}/delete", data={
+        "csrf": tok(admin, photos_page),
     }, follow_redirects=True)
     assert "Historical photo deleted" in deleted.text
     assert not os.path.exists(os.path.join(app.config["UPLOAD_DIR"], second_filename))

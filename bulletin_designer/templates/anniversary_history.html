@@ -1,62 +1,20 @@
-{% extends "anniversary_base.html" %}{% block title %}Anniversary History & Photos{% endblock %}
+{% extends "anniversary_base.html" %}{% block title %}Anniversary History Gathering{% endblock %}
 {% block content %}
 <div class="anniversary-page anniversary-subpage">
   <header class="anniversary-page-title">
     <p class="eyebrow">Remembering and sharing</p>
-    <h1>Parish History &amp; Historical Photos</h1>
-    <p>This page is reserved for verified parish stories, milestones, photographs, dates, and captions. No historical claims will be published until the source material is ready.</p>
+    <h1>Parish History Gathering</h1>
+    <p>Help gather verified stories, milestones, photographs, dates, and captions for the anniversary. Contributions are reviewed before they are published.</p>
   </header>
-  <section aria-labelledby="history-stories">
-    <h2 id="history-stories">Historical stories and milestones</h2>
-    {% if stories %}
-    <div class="history-story-list">
-      {% for story in stories %}
-      <article>
-        <header>
-          <h3>{{ story.title }}</h3>
-          {% if story.story_date %}<time datetime="{{ story.story_date }}">{{ long_date(story.story_date) }}</time>{% endif %}
-        </header>
-        <div class="history-story-body">{{ story.body }}</div>
-        {% if story.source %}<p class="history-story-source">Source: {{ story.source }}</p>{% endif %}
-      </article>
-      {% endfor %}
-    </div>
-    {% else %}
-    <div class="history-placeholder">
-      <div>
-        <p>Prepared and verified historical content will appear here in a readable timeline or story format.</p>
-      </div>
-      <div class="upload-ready-placeholder">
-        <h3>Content ready for future additions</h3>
-        <p>Dates, source notes, names, and approved copy can be added without changing the anniversary navigation or page structure.</p>
-      </div>
-    </div>
-    {% endif %}
-  </section>
-  <section class="history-gallery" aria-labelledby="history-gallery-title">
-    <h2 id="history-gallery-title">Historical photo gallery</h2>
-    <p>Published photographs include descriptive alternative text, verified dates when known, captions, and available source information.</p>
-    {% if photos %}
-    <div class="history-photo-gallery">
-      {% for photo in photos %}
-      <figure>
-        <img src="{{ url_for('anniversary_history_photo', photo_id=photo.id) }}" alt="{{ photo.alt }}" loading="lazy">
-        <figcaption>
-          <strong>{{ photo.title }}</strong>
-          {% if photo.photo_date %}<time datetime="{{ photo.photo_date }}">{{ long_date(photo.photo_date) }}</time>{% endif %}
-          {% if photo.caption %}<span>{{ photo.caption }}</span>{% endif %}
-          {% if photo.source %}<small>Source: {{ photo.source }}</small>{% endif %}
-        </figcaption>
-      </figure>
-      {% endfor %}
-    </div>
-    {% else %}
-    <div class="history-photo-slots" aria-label="Placeholders for future historical photographs">
-      <div><span>Historical photo</span><small>Image, date, and caption</small></div>
-      <div><span>Historical photo</span><small>Image, date, and caption</small></div>
-      <div><span>Historical photo</span><small>Image, date, and caption</small></div>
-    </div>
-    {% endif %}
+  <section class="history-gathering-links" aria-label="History gathering areas">
+    <a href="{{ url_for('anniversary_history_stories') }}">
+      <strong>Historical Stories &amp; Milestones</strong>
+      <span>Read published memories or submit a story manually, by PDF, or from a Word document.</span>
+    </a>
+    <a href="{{ url_for('anniversary_history_photos') }}">
+      <strong>Historical Photo Gallery</strong>
+      <span>Browse, search, favorite, organize, and contribute photographs for review.</span>
+    </a>
   </section>
 </div>
 {% endblock %}

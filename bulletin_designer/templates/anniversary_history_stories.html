@@ -1,0 +1,100 @@
+{% extends "anniversary_base.html" %}{% block title %}Historical Stories & Milestones{% endblock %}
+{% block content %}
+<div class="anniversary-page anniversary-subpage">
+  <header class="anniversary-page-title">
+    <p class="eyebrow">History gathering area</p>
+    <h1>Historical Stories &amp; Milestones</h1>
+    <p>Read verified parish memories and help gather additional stories. Submitted material remains private until an administrator reviews and publishes it.</p>
+  </header>
+
+  <form method="get" class="history-search">
+    <label for="story-search">Search stories</label>
+    <input id="story-search" name="q" type="search" maxlength="200" value="{{ q }}"
+      placeholder="Title, story text, or source">
+    <button class="btn secondary">Search</button>
+    {% if q %}<a class="btn secondary" href="{{ url_for('anniversary_history_stories') }}">Clear</a>{% endif %}
+  </form>
+
+  {% if can_contribute_history() %}
+  <section class="history-contribute" aria-labelledby="story-contribute-title">
+    <h2 id="story-contribute-title">Contribute a story</h2>
+    <div class="history-story-import">
+      <details open>
+        <summary>Write a story manually</summary>
+        <form method="post" action="{{ url_for('anniversary_history_story_add') }}">
+          <input type="hidden" name="csrf" value="{{ csrf() }}">
+          <label for="new-story-title">Story title</label>
+          <input id="new-story-title" name="title" type="text" maxlength="200" required>
+          <label for="new-story-body">Story text</label>
+          <textarea id="new-story-body" name="body" rows="12" required></textarea>
+          <label for="new-story-date">Date represented by the story (optional)</label>
+          <input id="new-story-date" name="story_date" type="date">
+          <label for="new-story-source">Source or credit (optional)</label>
+          <input id="new-story-source" name="source" type="text" maxlength="500">
+          <p><button class="btn">Submit story for review</button></p>
+        </form>
+      </details>
+      <details open>
+        <summary>Import a PDF or Word document</summary>
+        <form method="post" action="{{ url_for('anniversary_history_story_import') }}" enctype="multipart/form-data">
+          <input type="hidden" name="csrf" value="{{ csrf() }}">
+          <label for="story-document">Story document</label>
+          <input id="story-document" name="story_document" type="file"
+            accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required>
+          <p class="small">Text is extracted into an editable private draft. Text-based PDFs work best; scanned pages need OCR first.</p>
+          <label for="imported-story-source">Source or credit (optional)</label>
+          <input id="imported-story-source" name="source" type="text" maxlength="500">
+          <p><button class="btn">Import story for review</button></p>
+        </form>
+      </details>
+    </div>
+  </section>
+  {% elif not g.user %}
+  <p class="anniversary-contribution-note"><a href="{{ url_for('login', next=request.path) }}">Sign in</a> with approved Anniversary access to contribute a story.</p>
+  {% endif %}
+
+  <section class="history-story-list" aria-labelledby="published-stories">
+    <h2 id="published-stories">{{ 'Stories and drafts' if g.user and g.user.role == 'admin' else 'Historical stories' }}</h2>
+    {% for story in stories %}
+    <article class="{{ 'history-draft' if not story.published }}">
+      {% if not story.published %}<p class="history-status">Private draft awaiting review</p>{% endif %}
+      {% if story.published and not (g.user and g.user.role == 'admin') %}
+        <header>
+          <h3>{{ story.title }}</h3>
+          {% if story.story_date %}<time datetime="{{ story.story_date }}">{{ long_date(story.story_date) }}</time>{% endif %}
+        </header>
+        <div class="history-story-body">{{ story.body }}</div>
+        {% if story.source %}<p class="history-story-source">Source: {{ story.source }}</p>{% endif %}
+      {% else %}
+        <form method="post" action="{{ url_for('anniversary_history_story_save', story_id=story.id) }}">
+          <input type="hidden" name="csrf" value="{{ csrf() }}">
+          <label for="story-title-{{ story.id }}">Story title</label>
+          <input id="story-title-{{ story.id }}" name="title" type="text" maxlength="200" value="{{ story.title }}" required>
+          <label for="story-body-{{ story.id }}">Story text</label>
+          <textarea id="story-body-{{ story.id }}" name="body" rows="14" required>{{ story.body }}</textarea>
+          <label for="story-date-{{ story.id }}">Date represented by the story (optional)</label>
+          <input id="story-date-{{ story.id }}" name="story_date" type="date" value="{{ story.story_date }}">
+          <label for="story-source-{{ story.id }}">Source or credit (optional)</label>
+          <input id="story-source-{{ story.id }}" name="source" type="text" maxlength="500" value="{{ story.source }}">
+          {% if g.user.role == 'admin' %}
+          <label for="story-position-{{ story.id }}">Display order</label>
+          <input id="story-position-{{ story.id }}" name="position" type="number" value="{{ story.position }}">
+          <label><input name="published" type="checkbox" value="1" {{ 'checked' if story.published }}> Published</label>
+          {% endif %}
+          <p><button class="btn">Save story</button></p>
+        </form>
+        {% if g.user.role == 'admin' %}
+        <form method="post" action="{{ url_for('anniversary_history_story_delete', story_id=story.id) }}"
+          onsubmit="return confirm('Permanently delete this historical story?');">
+          <input type="hidden" name="csrf" value="{{ csrf() }}">
+          <button class="btn danger">Delete story</button>
+        </form>
+        {% endif %}
+      {% endif %}
+    </article>
+    {% else %}
+    <p>No stories matched this view yet.</p>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}

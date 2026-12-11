@@ -61,7 +61,13 @@ ROLE_HELP = {
     "anniversary": "Approved anniversary participant: can vote and submit ministry ideas, with no Bulletin access.",
 }
 PUBLIC_PAGES = {"anniversary", "anniversary_rsvp_page", "anniversary_rsvp",
-                "anniversary_graphics", "anniversary_history", "anniversary_vote",
+                "anniversary_graphics", "anniversary_history", "anniversary_history_stories",
+                "anniversary_history_photos", "anniversary_history_photo",
+                "anniversary_history_photo_upload", "anniversary_history_photo_save",
+                "anniversary_history_photo_delete", "anniversary_history_photo_favorite",
+                "anniversary_history_sections", "anniversary_history_story_add",
+                "anniversary_history_story_import", "anniversary_history_story_save",
+                "anniversary_history_story_delete", "anniversary_vote",
                 "anniversary_concept_image", "anniversary_teams", "anniversary_volunteer",
                 "anniversary_shift_signup", "anniversary_ministries", "anniversary_ministry_idea",
                 "anniversary_register", "anniversary_family_lookup"}
@@ -710,13 +716,21 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS anniversary_history_photos(id INTEGER PRIMARY KEY,
             filename TEXT UNIQUE NOT NULL, title TEXT DEFAULT '', alt TEXT DEFAULT '',
             caption TEXT DEFAULT '', photo_date TEXT DEFAULT '', source TEXT DEFAULT '',
-            published INTEGER DEFAULT 0, position INTEGER DEFAULT 0,
+            section_id INTEGER, published INTEGER DEFAULT 0, position INTEGER DEFAULT 0,
             uploaded_by TEXT DEFAULT '', created TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS anniversary_history_sections(id INTEGER PRIMARY KEY,
+            name TEXT UNIQUE NOT NULL, description TEXT DEFAULT '',
+            active INTEGER DEFAULT 1, position INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS anniversary_history_favorites(
+            user_id INTEGER NOT NULL, photo_id INTEGER NOT NULL,
+            PRIMARY KEY(user_id, photo_id));
         CREATE TABLE IF NOT EXISTS anniversary_history_stories(id INTEGER PRIMARY KEY,
             title TEXT NOT NULL, body TEXT NOT NULL, story_date TEXT DEFAULT '',
             source TEXT DEFAULT '', imported_from TEXT DEFAULT '',
             published INTEGER DEFAULT 0, position INTEGER DEFAULT 0,
             uploaded_by TEXT DEFAULT '', created TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS anniversary_history_stories_status
+            ON anniversary_history_stories(published, position);
         CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, bulletin_id INTEGER, label TEXT, snapshot TEXT, created TEXT, by TEXT);
         CREATE TABLE IF NOT EXISTS user_sections(user_id INTEGER, section_id INTEGER,
             PRIMARY KEY(user_id, section_id));
@@ -736,6 +750,10 @@ def create_app(config=None):
                              (slug, title, weekly, pages, i, hint))
         if "volunteer_hours" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_volunteer_slots)")}:
             conn.execute("ALTER TABLE anniversary_volunteer_slots ADD COLUMN volunteer_hours REAL NOT NULL DEFAULT 0")
+        if "section_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_history_photos)")}:
+            conn.execute("ALTER TABLE anniversary_history_photos ADD COLUMN section_id INTEGER")
+        conn.execute("""CREATE INDEX IF NOT EXISTS anniversary_history_photos_section
+            ON anniversary_history_photos(section_id, published, position)""")
         if "rsvp_phase" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_events)")}:
             conn.execute("ALTER TABLE anniversary_events ADD COLUMN rsvp_phase TEXT NOT NULL DEFAULT 'public'")
         if "parishioner_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}:
@@ -1700,6 +1718,22 @@ def create_app(config=None):
             return fn(*a, **kw)
         return wrapper
 
+    def can_contribute_history(user=None):
+        user = user or g.user
+        return bool(user and (user["role"] == "admin" or has_anniversary_access(user)))
+
+    app.jinja_env.globals["can_contribute_history"] = can_contribute_history
+
+    def need_history_contributor(fn):
+        @wraps(fn)
+        def wrapper(*a, **kw):
+            if not g.user:
+                return redirect(url_for("login", next=request.path))
+            if not can_contribute_history():
+                abort(403)
+            return fn(*a, **kw)
+        return wrapper
+
     def need_logo_vote(fn):
         @wraps(fn)
         def wrapper(*a, **kw):
@@ -2422,19 +2456,340 @@ def create_app(config=None):
 
     @app.route("/65th-anniversary/history")
     def anniversary_history():
-        photos = db().execute("""SELECT * FROM anniversary_history_photos
-            WHERE published=1 ORDER BY position, photo_date, id""").fetchall()
-        stories = db().execute("""SELECT * FROM anniversary_history_stories
-            WHERE published=1 ORDER BY position, story_date, id""").fetchall()
-        return render_template("anniversary_history.html", photos=photos, stories=stories)
+        return render_template("anniversary_history.html")
+
+    @app.route("/65th-anniversary/history/stories")
+    def anniversary_history_stories():
+        conn = db()
+        q = request.args.get("q", "").strip()[:200]
+        where = ["published=1"]
+        args = []
+        if g.user and g.user["role"] == "admin":
+            where = ["1=1"]
+        elif can_contribute_history():
+            where = ["(published=1 OR uploaded_by=?)"]
+            args.append(g.user["username"])
+        if q:
+            where.append("(title LIKE ? OR body LIKE ? OR source LIKE ?)")
+            args.extend([f"%{q}%"] * 3)
+        stories = conn.execute("""SELECT * FROM anniversary_history_stories
+            WHERE """ + " AND ".join(where) + """
+            ORDER BY published DESC, position, story_date, id""", args).fetchall()
+        return render_template("anniversary_history_stories.html", stories=stories, q=q)
+
+    @app.route("/65th-anniversary/history/photos")
+    def anniversary_history_photos():
+        conn = db()
+        q = request.args.get("q", "").strip()[:200]
+        section = request.args.get("section", "").strip()
+        favorites_only = request.args.get("favorites") == "1"
+        uid = g.user["id"] if g.user else -1
+        where = ["p.published=1"]
+        args = []
+        if g.user and g.user["role"] == "admin":
+            where = ["1=1"]
+        elif can_contribute_history():
+            where = ["(p.published=1 OR p.uploaded_by=?)"]
+            args.append(g.user["username"])
+        if q:
+            where.append("(p.title LIKE ? OR p.alt LIKE ? OR p.caption LIKE ? OR p.source LIKE ?)")
+            args.extend([f"%{q}%"] * 4)
+        if section.isdigit():
+            where.append("p.section_id=?")
+            args.append(int(section))
+        elif section == "none":
+            where.append("p.section_id IS NULL")
+        if favorites_only:
+            if not g.user:
+                where.append("0=1")
+            else:
+                where.append("""EXISTS(SELECT 1 FROM anniversary_history_favorites f
+                    WHERE f.user_id=? AND f.photo_id=p.id)""")
+                args.append(uid)
+        photos = conn.execute("""SELECT p.*, s.name AS section_name,
+            EXISTS(SELECT 1 FROM anniversary_history_favorites f
+                WHERE f.user_id=? AND f.photo_id=p.id) AS favorite
+            FROM anniversary_history_photos p
+            LEFT JOIN anniversary_history_sections s ON s.id=p.section_id
+            WHERE """ + " AND ".join(where) + """
+            ORDER BY p.published DESC, p.position, p.photo_date, p.id""", [uid] + args).fetchall()
+        sections = conn.execute("""SELECT s.*,
+            (SELECT COUNT(*) FROM anniversary_history_photos p
+             WHERE p.section_id=s.id AND p.published=1) AS photo_count
+            FROM anniversary_history_sections s
+            WHERE s.active=1 OR ?=1 ORDER BY s.position, s.name, s.id""",
+                                (1 if g.user and g.user["role"] == "admin" else 0,)).fetchall()
+        return render_template("anniversary_history_photos.html", photos=photos, sections=sections,
+                               q=q, section=section, favorites_only=favorites_only)
 
     @app.route("/65th-anniversary/history/photos/<int:photo_id>")
     def anniversary_history_photo(photo_id):
         photo = db().execute("SELECT * FROM anniversary_history_photos WHERE id=?",
                              (photo_id,)).fetchone()
-        if not photo or (not photo["published"] and (not g.user or g.user["role"] != "admin")):
+        may_preview = bool(g.user and (g.user["role"] == "admin" or
+                                      (can_contribute_history() and photo and
+                                       photo["uploaded_by"] == g.user["username"])))
+        if not photo or (not photo["published"] and not may_preview):
             abort(404)
         return send_from_directory(app.config["UPLOAD_DIR"], os.path.basename(photo["filename"]))
+
+    @app.route("/65th-anniversary/history/photos/upload", methods=["POST"])
+    @need_history_contributor
+    def anniversary_history_photo_upload():
+        conn = db()
+        files = [f for f in request.files.getlist("history_photos") if f and f.filename]
+        source = request.form.get("source", "").strip()[:500]
+        section_id = request.form.get("section_id", "")
+        section_id = int(section_id) if section_id.isdigit() and conn.execute(
+            "SELECT 1 FROM anniversary_history_sections WHERE id=? AND active=1",
+            (int(section_id),)).fetchone() else None
+        added, skipped = 0, []
+        position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+            FROM anniversary_history_photos""").fetchone()[0]
+        for f in files[:100]:
+            saved = save_anniversary_history_photo(f)
+            if not saved:
+                skipped.append(f.filename)
+                continue
+            filename, title = saved
+            conn.execute("""INSERT INTO anniversary_history_photos
+                (filename,title,source,section_id,published,position,uploaded_by,created)
+                VALUES(?,?,?,?,0,?,?,?)""",
+                         (filename, title[:160], source, section_id, position, g.user["username"],
+                          datetime.utcnow().isoformat(timespec="seconds")))
+            position += 1
+            added += 1
+        conn.commit()
+        if added:
+            flash(f"Submitted {added} historical photo{'s' if added != 1 else ''} "
+                  "as private drafts for review.", "ok")
+        else:
+            flash("No photos were added. Use JPG, PNG, GIF, WebP, or TIFF images.", "error")
+        if skipped:
+            flash("Skipped files that could not be read as images: " + ", ".join(skipped[:10]), "error")
+        return redirect(url_for("anniversary_history_photos"))
+
+    @app.route("/65th-anniversary/history/photos/<int:photo_id>/save", methods=["POST"])
+    @need_history_contributor
+    def anniversary_history_photo_save(photo_id):
+        conn = db()
+        photo = conn.execute("SELECT * FROM anniversary_history_photos WHERE id=?", (photo_id,)).fetchone() or abort(404)
+        is_admin = g.user["role"] == "admin"
+        if not is_admin and (photo["published"] or photo["uploaded_by"] != g.user["username"]):
+            abort(403)
+        title = request.form.get("title", "").strip()[:160]
+        alt = request.form.get("alt", "").strip()[:500]
+        caption = request.form.get("caption", "").strip()[:2000]
+        source = request.form.get("source", "").strip()[:500]
+        photo_date = request.form.get("photo_date", "").strip()
+        if photo_date:
+            try:
+                photo_date = date.fromisoformat(photo_date).isoformat()
+            except ValueError:
+                flash("Enter a valid photo date.", "error")
+                return redirect(url_for("anniversary_history_photos"))
+        raw_section = request.form.get("section_id", "")
+        section_id = int(raw_section) if raw_section.isdigit() and conn.execute(
+            "SELECT 1 FROM anniversary_history_sections WHERE id=? AND active=1",
+            (int(raw_section),)).fetchone() else None
+        published = 1 if is_admin and request.form.get("published") else 0
+        if published and (not title or not alt):
+            flash("Published photos need a title and alternative text.", "error")
+        else:
+            try:
+                position = int(request.form.get("position", photo["position"])) if is_admin else photo["position"]
+            except ValueError:
+                position = photo["position"]
+            conn.execute("""UPDATE anniversary_history_photos
+                SET title=?,alt=?,caption=?,photo_date=?,source=?,section_id=?,
+                    published=?,position=? WHERE id=?""",
+                         (title, alt, caption, photo_date, source, section_id,
+                          published, position, photo_id))
+            conn.commit()
+            flash("Historical photo saved.", "ok")
+        return redirect(url_for("anniversary_history_photos"))
+
+    @app.route("/65th-anniversary/history/photos/<int:photo_id>/delete", methods=["POST"])
+    @need("admin")
+    def anniversary_history_photo_delete(photo_id):
+        conn = db()
+        photo = conn.execute("SELECT * FROM anniversary_history_photos WHERE id=?", (photo_id,)).fetchone() or abort(404)
+        path = os.path.join(app.config["UPLOAD_DIR"], os.path.basename(photo["filename"]))
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            flash("The photo file could not be removed from storage. Please try again.", "error")
+            return redirect(url_for("anniversary_history_photos"))
+        conn.execute("DELETE FROM anniversary_history_favorites WHERE photo_id=?", (photo_id,))
+        conn.execute("DELETE FROM anniversary_history_photos WHERE id=?", (photo_id,))
+        conn.commit()
+        flash("Historical photo deleted.", "ok")
+        return redirect(url_for("anniversary_history_photos"))
+
+    @app.route("/65th-anniversary/history/photos/<int:photo_id>/favorite", methods=["POST"])
+    @need_history_contributor
+    def anniversary_history_photo_favorite(photo_id):
+        conn = db()
+        if not conn.execute("SELECT 1 FROM anniversary_history_photos WHERE id=? AND published=1",
+                            (photo_id,)).fetchone():
+            abort(404)
+        exists = conn.execute("""SELECT 1 FROM anniversary_history_favorites
+            WHERE user_id=? AND photo_id=?""", (g.user["id"], photo_id)).fetchone()
+        if exists:
+            conn.execute("DELETE FROM anniversary_history_favorites WHERE user_id=? AND photo_id=?",
+                         (g.user["id"], photo_id))
+        else:
+            conn.execute("INSERT INTO anniversary_history_favorites(user_id,photo_id) VALUES(?,?)",
+                         (g.user["id"], photo_id))
+        conn.commit()
+        back = request.form.get("back", "")
+        return redirect(back if back.startswith("/65th-anniversary/history/photos")
+                        else url_for("anniversary_history_photos"))
+
+    @app.route("/65th-anniversary/history/sections", methods=["POST"])
+    @need("admin")
+    def anniversary_history_sections():
+        conn = db()
+        action = request.form.get("action")
+        if action == "add":
+            name = " ".join(request.form.get("name", "").split())[:80]
+            if name:
+                position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+                    FROM anniversary_history_sections""").fetchone()[0]
+                try:
+                    conn.execute("""INSERT INTO anniversary_history_sections(name,position)
+                        VALUES(?,?)""", (name, position))
+                except sqlite3.IntegrityError:
+                    flash("A photo section with that name already exists.", "error")
+        elif action in ("save", "remove"):
+            section_id = int(request.form.get("section_id", 0))
+            section_row = conn.execute("SELECT * FROM anniversary_history_sections WHERE id=?",
+                                       (section_id,)).fetchone() or abort(404)
+            if action == "remove":
+                conn.execute("UPDATE anniversary_history_photos SET section_id=NULL WHERE section_id=?",
+                             (section_id,))
+                conn.execute("DELETE FROM anniversary_history_sections WHERE id=?", (section_id,))
+                flash(f"{section_row['name']} was removed; its photos remain in the gallery.", "ok")
+            else:
+                name = " ".join(request.form.get("name", "").split())[:80]
+                try:
+                    position = int(request.form.get("position", section_row["position"]))
+                except ValueError:
+                    position = section_row["position"]
+                if name:
+                    try:
+                        conn.execute("""UPDATE anniversary_history_sections
+                            SET name=?,description=?,active=?,position=? WHERE id=?""",
+                                     (name, request.form.get("description", "").strip()[:500],
+                                      1 if request.form.get("active") else 0, position, section_id))
+                    except sqlite3.IntegrityError:
+                        flash("A photo section with that name already exists.", "error")
+        else:
+            abort(400)
+        conn.commit()
+        return redirect(url_for("anniversary_history_photos"))
+
+    @app.route("/65th-anniversary/history/stories/add", methods=["POST"])
+    @need_history_contributor
+    def anniversary_history_story_add():
+        conn = db()
+        title = request.form.get("title", "").strip()[:200]
+        body = request.form.get("body", "").strip()[:200000]
+        story_date = request.form.get("story_date", "").strip()
+        if story_date:
+            try:
+                story_date = date.fromisoformat(story_date).isoformat()
+            except ValueError:
+                flash("Enter a valid story date.", "error")
+                return redirect(url_for("anniversary_history_stories"))
+        if not title or not body:
+            flash("Enter a story title and story text.", "error")
+        else:
+            position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+                FROM anniversary_history_stories""").fetchone()[0]
+            conn.execute("""INSERT INTO anniversary_history_stories
+                (title,body,story_date,source,imported_from,published,position,uploaded_by,created)
+                VALUES(?,?,?,?,?,0,?,?,?)""",
+                         (title, body, story_date, request.form.get("source", "").strip()[:500],
+                          "", position, g.user["username"],
+                          datetime.utcnow().isoformat(timespec="seconds")))
+            conn.commit()
+            flash("Your story was submitted as a private draft for review.", "ok")
+        return redirect(url_for("anniversary_history_stories"))
+
+    @app.route("/65th-anniversary/history/stories/import", methods=["POST"])
+    @need_history_contributor
+    def anniversary_history_story_import():
+        conn = db()
+        document = request.files.get("story_document")
+        if not document or not document.filename:
+            flash("Choose a PDF or Word document.", "error")
+        else:
+            from pypdf.errors import PyPdfError
+            try:
+                title, body = anniversary_story_document(document)
+            except (ValueError, OSError, EOFError, zipfile.BadZipFile, KeyError,
+                    ElementTree.ParseError, subprocess.SubprocessError, PyPdfError):
+                flash("The document could not be read. Use a text-based PDF or a valid Word "
+                      "document; scanned pages need OCR before upload.", "error")
+            else:
+                position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+                    FROM anniversary_history_stories""").fetchone()[0]
+                conn.execute("""INSERT INTO anniversary_history_stories
+                    (title,body,source,imported_from,published,position,uploaded_by,created)
+                    VALUES(?,?,?,?,0,?,?,?)""",
+                             (title[:200], body, request.form.get("source", "").strip()[:500],
+                              secure_filename(document.filename)[:255], position, g.user["username"],
+                              datetime.utcnow().isoformat(timespec="seconds")))
+                conn.commit()
+                flash("Story text was imported as a private draft for review.", "ok")
+        return redirect(url_for("anniversary_history_stories"))
+
+    @app.route("/65th-anniversary/history/stories/<int:story_id>/save", methods=["POST"])
+    @need_history_contributor
+    def anniversary_history_story_save(story_id):
+        conn = db()
+        story = conn.execute("SELECT * FROM anniversary_history_stories WHERE id=?", (story_id,)).fetchone() or abort(404)
+        is_admin = g.user["role"] == "admin"
+        if not is_admin and (story["published"] or story["uploaded_by"] != g.user["username"]):
+            abort(403)
+        title = request.form.get("title", "").strip()[:200]
+        body = request.form.get("body", "").strip()[:200000]
+        story_date = request.form.get("story_date", "").strip()
+        if story_date:
+            try:
+                story_date = date.fromisoformat(story_date).isoformat()
+            except ValueError:
+                flash("Enter a valid story date.", "error")
+                return redirect(url_for("anniversary_history_stories"))
+        if not title or not body:
+            flash("Each story needs a title and story text.", "error")
+        else:
+            try:
+                position = int(request.form.get("position", story["position"])) if is_admin else story["position"]
+            except ValueError:
+                position = story["position"]
+            conn.execute("""UPDATE anniversary_history_stories
+                SET title=?,body=?,story_date=?,source=?,published=?,position=? WHERE id=?""",
+                         (title, body, story_date, request.form.get("source", "").strip()[:500],
+                          1 if is_admin and request.form.get("published") else 0, position, story_id))
+            conn.commit()
+            flash("Historical story saved.", "ok")
+        return redirect(url_for("anniversary_history_stories"))
+
+    @app.route("/65th-anniversary/history/stories/<int:story_id>/delete", methods=["POST"])
+    @need("admin")
+    def anniversary_history_story_delete(story_id):
+        conn = db()
+        if not conn.execute("SELECT 1 FROM anniversary_history_stories WHERE id=?",
+                            (story_id,)).fetchone():
+            abort(404)
+        conn.execute("DELETE FROM anniversary_history_stories WHERE id=?", (story_id,))
+        conn.commit()
+        flash("Historical story deleted.", "ok")
+        return redirect(url_for("anniversary_history_stories"))
 
     @app.route("/65th-anniversary/teams")
     def anniversary_teams():
@@ -6302,6 +6657,8 @@ def create_app(config=None):
         valid_sections = {"overview", "users", "events", "volunteers", "ministries", "graphics", "history"}
         if section is not None and section not in valid_sections:
             abort(404)
+        if section == "history" and request.method == "GET":
+            return redirect(url_for("anniversary_history"))
         admin_section = section or ("all" if request.path == "/admin/anniversary" else "overview")
         if admin_section in {"users", "volunteers", "ministries", "graphics", "history"} and g.user["role"] != "admin":
             abort(403)
@@ -7263,7 +7620,7 @@ def create_app(config=None):
               WHERE rm.rsvp_id=r.id) AS family_attendees
             FROM anniversary_rsvps r JOIN anniversary_events e ON e.id=r.event_id
             ORDER BY e.event_date, r.created DESC, r.id DESC""").fetchall()
-        concepts = results = teams = team_members = volunteer_slots = shift_signups = parishioners = ministries = ministry_ideas = anniversary_users = member_results = history_photos = history_stories = []
+        concepts = results = teams = team_members = volunteer_slots = shift_signups = parishioners = ministries = ministry_ideas = anniversary_users = member_results = []
         member_search = request.args.get("member_search", "").strip()[:100]
         member_count = member_access_count = 0
         results_public = False
@@ -7271,10 +7628,6 @@ def create_app(config=None):
         if g.user["role"] == "admin":
             concepts = conn.execute("""SELECT * FROM anniversary_concepts
                 WHERE deleted=0 ORDER BY position, id""").fetchall()
-            history_photos = conn.execute("""SELECT * FROM anniversary_history_photos
-                ORDER BY position, photo_date, id""").fetchall()
-            history_stories = conn.execute("""SELECT * FROM anniversary_history_stories
-                ORDER BY position, story_date, id""").fetchall()
             results = anniversary_vote_results(conn)
             ballot_count = conn.execute("SELECT COUNT(DISTINCT user_id) FROM anniversary_votes").fetchone()[0]
             row = conn.execute("SELECT v FROM meta WHERE k='anniversary_results_public'").fetchone()
@@ -7347,8 +7700,6 @@ def create_app(config=None):
                                anniversary_users=anniversary_users, member_search=member_search,
                                member_results=member_results, member_count=member_count,
                                member_access_count=member_access_count,
-                               history_photos=history_photos,
-                               history_stories=history_stories,
                                admin_section=admin_section)
 
     @app.route("/admin/users", methods=["GET", "POST"])

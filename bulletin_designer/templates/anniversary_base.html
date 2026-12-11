@@ -13,7 +13,8 @@
       <a href="{{ url_for('anniversary_teams') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_teams', 'anniversary_volunteer') }}>Teams &amp; Volunteers</a>
       <a href="{{ url_for('anniversary_ministries') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_ministries', 'anniversary_ministry_idea') }}>Ministries</a>
       <a href="{{ url_for('anniversary_graphics') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_graphics' }}>Graphics</a>
-      <a href="{{ url_for('anniversary_history') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_history' }}>History &amp; Photos</a>
+      <a href="{{ url_for('anniversary_history_stories') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_history_stories' }}>Stories</a>
+      <a href="{{ url_for('anniversary_history_photos') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_history_photos' }}>Photos</a>
       {% if g.user and g.user.role in ('admin', 'editor') %}
       <a href="{{ url_for('anniversary_admin') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_admin' }}>Admin</a>
       {% endif %}
