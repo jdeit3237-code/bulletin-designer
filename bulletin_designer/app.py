@@ -6290,7 +6290,7 @@ def create_app(config=None):
             elif action == "add_concept":
                 f = request.files.get("concept_image")
                 title = request.form.get("title", "").strip()[:120]
-                description = request.form.get("description", "").strip()[:1000]
+                description = request.form.get("description", "").strip()
                 alt = request.form.get("alt", "").strip()[:500]
                 if not title or not alt:
                     flash("Enter a concept name and meaningful alternative text.", "error")
@@ -6326,7 +6326,7 @@ def create_app(config=None):
                         position = concept["position"]
                     conn.execute("""UPDATE anniversary_concepts
                         SET title=?, description=?, alt=?, active=?, position=? WHERE id=?""",
-                                 (title, request.form.get("description", "").strip()[:1000], alt,
+                                 (title, request.form.get("description", "").strip(), alt,
                                   1 if request.form.get("active") else 0, position, concept_id))
                     conn.commit()
                     flash("Anniversary concept saved.", "ok")

@@ -174,8 +174,9 @@ def test_anniversary_admin_can_revise_and_add_events(app):
 
 def test_anniversary_admin_can_upload_and_manage_concepts(app):
     admin = setup_admin(app)
+    long_description = "A detailed description. " + ("Blue and gold anniversary artwork. " * 60)
     added = admin.post("/admin/anniversary", data={
-        "action": "add_concept", "title": "Concept 4", "description": "A fourth direction.",
+        "action": "add_concept", "title": "Concept 4", "description": long_description,
         "alt": "Blue and gold anniversary logo with an anchor",
         "concept_image": (_card(900, 600, "navy"), "concept.png"),
         "csrf": tok(admin, "/admin/anniversary"),
@@ -202,7 +203,12 @@ def test_anniversary_admin_can_upload_and_manage_concepts(app):
     })
     import sqlite3
     conn = sqlite3.connect(app.config["DATABASE"])
-    image_name = conn.execute("SELECT image FROM anniversary_concepts WHERE id=?", (concept_id,)).fetchone()[0]
+    image_name, saved_description = conn.execute(
+        "SELECT image, description FROM anniversary_concepts WHERE id=?", (concept_id,)).fetchone()
+    assert saved_description == long_description.strip()
+    admin_graphics = admin.get("/65th-anniversary/admin/graphics").text
+    assert "Long description" in admin_graphics
+    assert 'name="description" maxlength=' not in admin_graphics
     assert conn.execute("SELECT COUNT(*) FROM anniversary_votes").fetchone()[0] == 3
     conn.close()
     assert os.path.exists(os.path.join(app.config["UPLOAD_DIR"], image_name))

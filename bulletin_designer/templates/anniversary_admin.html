@@ -82,8 +82,8 @@
     <input id="concept-image" name="concept_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" required>
     <label for="concept-title">Concept name</label>
     <input id="concept-title" name="title" type="text" maxlength="120" required>
-    <label for="concept-description">Short description (optional)</label>
-    <textarea id="concept-description" name="description" maxlength="1000" rows="3"></textarea>
+    <label for="concept-description">Long description (optional)</label>
+    <textarea id="concept-description" name="description" rows="6"></textarea>
     <label for="concept-alt">Alternative text</label>
     <textarea id="concept-alt" name="alt" maxlength="500" rows="3" required></textarea>
     <p class="small">Describe the important visual details for people who cannot see the image.</p>
@@ -99,8 +99,8 @@
     <img src="{{ anniversary_concept_url(concept) }}" alt="{{ concept.alt }}">
     <label for="concept-title-{{ concept.id }}">Concept name</label>
     <input id="concept-title-{{ concept.id }}" name="title" type="text" maxlength="120" value="{{ concept.title }}" required>
-    <label for="concept-description-{{ concept.id }}">Short description</label>
-    <textarea id="concept-description-{{ concept.id }}" name="description" maxlength="1000" rows="3">{{ concept.description }}</textarea>
+    <label for="concept-description-{{ concept.id }}">Long description</label>
+    <textarea id="concept-description-{{ concept.id }}" name="description" rows="6">{{ concept.description }}</textarea>
     <label for="concept-alt-{{ concept.id }}">Alternative text</label>
     <textarea id="concept-alt-{{ concept.id }}" name="alt" maxlength="500" rows="3" required>{{ concept.alt }}</textarea>
     <label for="concept-position-{{ concept.id }}">Display order</label>
