@@ -541,6 +541,7 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
         "album_url": album_url, "limit": "10", "csrf": tok(admin, photos_import_page),
     }, follow_redirects=True)
     assert "iCloud sync added 4 new private photo drafts" in result.text
+    assert "Photo origin: iCloud Shared Album" in result.text
     assert "October 2026 birthdays" in result.text
     assert "Wedding anniversaries" in result.text
     assert "First Communion" in result.text

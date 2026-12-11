@@ -119,9 +119,15 @@
         {% if photo.caption %}<span>{{ photo.caption }}</span>{% endif %}
         {% if photo.section_names %}<small>Categories: {{ photo.section_names }}</small>{% endif %}
         {% if photo.source %}<small>Source: {{ photo.source }}</small>{% endif %}
+        <small class="history-photo-origin">
+          Photo origin: {{ 'iCloud Shared Album' if photo.uploaded_by == 'icloud-sync' else 'Manual upload' }}
+        </small>
       </figcaption>
       {% else %}
       <figcaption>
+        <p class="history-photo-origin">
+          Photo origin: {{ 'iCloud Shared Album' if photo.uploaded_by == 'icloud-sync' else 'Manual upload' }}
+        </p>
         <form method="post" action="{{ url_for('anniversary_history_photo_save', photo_id=photo.id) }}">
           <input type="hidden" name="csrf" value="{{ csrf() }}">
           <label for="photo-title-{{ photo.id }}">Photo title</label>
