@@ -21,10 +21,12 @@ def app(tmp_path, monkeypatch):
     return a
 
 
-def register_user(app, admin, email, role, sections=None):
+def register_user(app, admin, email, role, sections=None, anniversary_access=False):
     data = {"action": "create", "username": email, "role": role, "csrf": tok(admin, "/admin/users")}
     if sections:
         data["sections"] = sections
+    if anniversary_access:
+        data["anniversary_access"] = "1"
     admin.post("/admin/users", data=data)
     link = re.search(r"http\S*/register/\S+", app.outbox[-1][2]).group(0)
     u = app.test_client()
@@ -120,7 +122,8 @@ def test_anniversary_header_does_not_replace_bulletin_header(app):
     assert "Parish celebration" not in dashboard
     assert "Manage anniversary" not in dashboard
     assert dashboard.count('href="/65th-anniversary"') == 1
-    assert dashboard.index("All bulletins") < dashboard.index("Visit the 65th Anniversary page")
+    assert dashboard.index("Bulletins") < dashboard.index("Visit the 65th Anniversary page")
+    assert dashboard.index("Visit the 65th Anniversary page") < dashboard.index("Weekly bulletins")
 
 
 def test_anniversary_rsvp_validates_and_is_visible_to_admin(app):
@@ -192,7 +195,7 @@ def test_anniversary_admin_can_upload_and_manage_concepts(app):
     }, content_type="multipart/form-data")
     assert denied.status_code == 403
 
-    voter = register_user(app, admin, "graphic-voter@example.org", "viewer")
+    voter = register_user(app, admin, "graphic-voter@example.org", "viewer", anniversary_access=True)
     voter.post("/65th-anniversary/vote", data={
         "rank_1": concept_id, "rank_2": "1", "rank_3": "2",
         "csrf": tok(voter, "/65th-anniversary/graphics"),
@@ -221,8 +224,8 @@ def test_anniversary_admin_can_upload_and_manage_concepts(app):
 
 def test_anniversary_ranked_voting_is_private_until_admin_publishes(app):
     admin = setup_admin(app)
-    first = register_user(app, admin, "voter-one@example.org", "viewer")
-    second = register_user(app, admin, "voter-two@example.org", "viewer")
+    first = register_user(app, admin, "voter-one@example.org", "viewer", anniversary_access=True)
+    second = register_user(app, admin, "voter-two@example.org", "viewer", anniversary_access=True)
 
     duplicate = first.post("/65th-anniversary/vote", data={
         "rank_1": "1", "rank_2": "1", "rank_3": "2",
@@ -486,7 +489,7 @@ def test_anniversary_ministry_ideas_require_admin_publication(app):
                      "Faith Formation", "Knights of Columbus"):
         assert ministry in public.text
 
-    contributor = register_user(app, admin, "music-idea@example.org", "viewer")
+    contributor = register_user(app, admin, "music-idea@example.org", "viewer", anniversary_access=True)
     submitted = contributor.post("/65th-anniversary/ministries/ideas", data={
         "ministry_id": "1", "title": "Music anniversary concept",
         "description": "A ministry-specific concept for administrator review.",
@@ -624,18 +627,48 @@ def test_anniversary_member_directory_defaults_to_no_access_and_grants_user(app)
         WHERE m.id=?""", (alex["id"],)).fetchone() == ("none", 0)
     conn.close()
 
-    conflict = admin.post("/admin/anniversary", data={
+    dual_access = admin.post("/admin/anniversary", data={
         "action": "set_member_access", "member_id": str(unnamed["id"]),
         "access_level": "anniversary", "account_email": "member-editor@example.org",
         "member_search": "Alex", "csrf": tok(admin, search_path),
     }, follow_redirects=True)
-    assert "already belongs to a Bulletin account" in conflict.text
+    assert "Anniversary access added" in dual_access.text
     conn = sqlite3.connect(app.config["DATABASE"])
-    assert conn.execute("SELECT role, active FROM users WHERE email=?",
-                        ("member-editor@example.org",)).fetchone() == ("editor", 1)
+    assert conn.execute("SELECT role, active, anniversary_access FROM users WHERE email=?",
+                        ("member-editor@example.org",)).fetchone() == ("editor", 1, 1)
+    assert conn.execute("SELECT access_level FROM anniversary_family_members WHERE id=?",
+                        (unnamed["id"],)).fetchone()[0] == "anniversary"
+    conn.close()
+    users_page = admin.get("/65th-anniversary/admin/users").text
+    assert "member-editor@example.org" in users_page
+    assert "Editor" in users_page
+
+    editor_ballot = editor.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": tok(editor, "/"),
+    }, follow_redirects=True)
+    assert "top three choices have been saved" in editor_ballot.text
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    editor_id = conn.execute(
+        "SELECT id FROM users WHERE email=?", ("member-editor@example.org",)).fetchone()[0]
+    conn.close()
+    removed_dual = admin.post("/65th-anniversary/admin/users", data={
+        "action": "deactivate_anniversary_user", "user_id": str(editor_id),
+        "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    }, follow_redirects=True)
+    assert "no longer has anniversary access" in removed_dual.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("SELECT role, active, anniversary_access FROM users WHERE id=?",
+                        (editor_id,)).fetchone() == ("editor", 1, 0)
     assert conn.execute("SELECT access_level FROM anniversary_family_members WHERE id=?",
                         (unnamed["id"],)).fetchone()[0] == "none"
     conn.close()
+    assert editor.get("/").status_code == 200
+    assert editor.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": tok(editor, "/"),
+    }).status_code == 403
 
 
 def test_anniversary_user_base_requires_admin_approval_and_limits_access(app):
@@ -715,6 +748,52 @@ def test_roles(app):
     assert k.post("/bulletins/1/section/1", data={"body": "x", "csrf": tok(k, "/bulletins/1")}).status_code == 403
     assert k.post("/bulletins/1/section/5", data={"body": "Welcome!", "csrf": tok(k, "/bulletins/1")}).status_code == 302
     assert "Awaiting approval" in c.get("/bulletins/1").text
+
+
+def test_anniversary_access_is_independent_of_bulletin_role(app):
+    admin = setup_admin(app)
+    user = register_user(app, admin, "dual-access@example.org", "editor",
+                         anniversary_access=True)
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    uid = conn.execute("SELECT id FROM users WHERE email='dual-access@example.org'").fetchone()[0]
+    assert conn.execute("""SELECT role, anniversary_access FROM users WHERE id=?""",
+                        (uid,)).fetchone() == ("editor", 1)
+    conn.close()
+
+    users_page = admin.get("/admin/users").text
+    assert "Anniversary Page Access" in users_page
+    assert "Vote for anniversary graphics" in users_page
+    assert "dual-access@example.org" in admin.get("/65th-anniversary/admin/users").text
+
+    changed = admin.post("/admin/users", data={
+        "action": "role", "uid": str(uid), "role": "viewer",
+        "anniversary_access": "1", "csrf": tok(admin, "/admin/users"),
+    }, follow_redirects=True)
+    assert changed.status_code == 200
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT role, anniversary_access FROM users WHERE id=?""",
+                        (uid,)).fetchone() == ("viewer", 1)
+    conn.close()
+    assert user.get("/").status_code == 200
+    assert user.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": tok(user, "/"),
+    }, follow_redirects=True).status_code == 200
+
+    admin.post("/admin/users", data={
+        "action": "role", "uid": str(uid), "role": "viewer",
+        "csrf": tok(admin, "/admin/users"),
+    })
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT role, anniversary_access FROM users WHERE id=?""",
+                        (uid,)).fetchone() == ("viewer", 0)
+    conn.close()
+    assert user.get("/").status_code == 200
+    assert user.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": tok(user, "/"),
+    }).status_code == 403
 
 
 def test_alt_text_required(app):

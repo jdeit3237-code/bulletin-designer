@@ -31,33 +31,38 @@
 
 {% if g.user.role == 'admin' and admin_section in ('users', 'all') %}
 <h2>Anniversary user base</h2>
-<p>These accounts can vote and submit ministry ideas, but cannot access Bulletin editing. New requests remain inactive until approved.</p>
+<p>These accounts can vote and submit ministry ideas. Bulletin users retain their Bulletin access level and use the same sign-in.</p>
 <div class="table-scroll">
 <table>
-  <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Status</th><th scope="col">Activity</th><th scope="col">Action</th></tr></thead>
+  <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Bulletin level</th><th scope="col">Status</th><th scope="col">Activity</th><th scope="col">Action</th></tr></thead>
   <tbody>
   {% for user in anniversary_users %}
     <tr>
       <td>{{ user.display_name }}</td>
       <td>{{ user.email or user.username }}</td>
+      <td>{{ user.role|rolename }}</td>
       <td>{{ 'Approved' if user.active else 'Awaiting approval / inactive' }}</td>
       <td>{{ user.vote_count }} ranking choice{{ '' if user.vote_count == 1 else 's' }}; {{ user.idea_count }} ministry idea{{ '' if user.idea_count == 1 else 's' }}</td>
       <td>
         <form method="post">
           <input type="hidden" name="csrf" value="{{ csrf() }}">
           <input type="hidden" name="user_id" value="{{ user.id }}">
-          {% if user.active %}
+          {% if user.role != 'anniversary' %}
+          <button class="btn secondary" name="action" value="deactivate_anniversary_user">Remove Anniversary access</button>
+          {% elif user.active %}
           <button class="btn secondary" name="action" value="deactivate_anniversary_user">Deactivate</button>
           {% else %}
           <button class="btn" name="action" value="approve_anniversary_user">Approve</button>
           {% endif %}
+          {% if user.role == 'anniversary' %}
           <button class="btn danger" name="action" value="delete_anniversary_user"
             onclick="return confirm('Permanently delete this anniversary account?');">Delete</button>
+          {% endif %}
         </form>
       </td>
     </tr>
   {% else %}
-    <tr><td colspan="5">No Anniversary account requests yet.</td></tr>
+    <tr><td colspan="6">No Anniversary accounts or Bulletin users with Anniversary access yet.</td></tr>
   {% endfor %}
   </tbody>
 </table>

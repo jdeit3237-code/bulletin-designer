@@ -43,7 +43,7 @@ Keep `SECRET_KEY` fixed; otherwise everyone is signed out on each restart. The d
 Reload the web app and open `https://YOURUSERNAME.pythonanywhere.com/`. Sign in as `admin` with the temporary password; you will be forced to change it. Then add editors and contributors under **Users**.
 
 ## 6. Updating and backups
-- Update: `cd ~/bulletin-designer && git pull`, then press **Reload** on the Web tab. Database tables and anniversary migrations (events, parish families/members and RSVP selections, member access links, concepts/votes, teams, volunteer projects/signups) are created automatically when the app reloads. Imported parish members remain **No access** until an administrator grants Anniversary User access from `/65th-anniversary/admin`.
+- Update: `cd ~/bulletin-designer && git pull`, then press **Reload** on the Web tab. Database tables and anniversary migrations (events, parish families/members and RSVP selections, independent Anniversary Page Access, member access links, concepts/votes, teams, volunteer projects/signups) are created automatically when the app reloads. Imported parish members remain **No access** until an administrator grants Anniversary Page Access from `/65th-anniversary/admin`; existing Bulletin roles are preserved.
 - Back up `~/bulletin_data` regularly (download `bulletin.db` and `uploads/` from the Files tab).
 - Free-tier files and outbound internet are limited; the optional AI assistant needs outbound access to your provider.
 

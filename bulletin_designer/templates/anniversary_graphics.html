@@ -29,7 +29,7 @@
   <section class="anniversary-vote" id="vote" aria-labelledby="vote-heading">
     <p class="eyebrow">Approved-user ballot</p>
     <h2 id="vote-heading">Choose your top three favorites</h2>
-    {% if g.user %}
+    {% if has_anniversary_access() %}
       {% if concepts|length >= 3 %}
       <p>Rank three different concepts. Your choices remain private, and only administrators can see results until an administrator publishes the final result.</p>
       <form method="post" action="{{ url_for('anniversary_vote') }}" class="anniversary-ballot">
@@ -49,9 +49,13 @@
       <p>Voting will open when at least three concepts are available.</p>
       {% endif %}
     {% else %}
-    <p>Voting is available to approved users with an active Bulletin Designer account.</p>
+    <p>Voting is available to approved users with Anniversary Page Access.</p>
+    {% if g.user %}
+    <p>Ask an administrator to add Anniversary Page Access to your existing account.</p>
+    {% else %}
     <p><a class="btn anniversary-jump" href="{{ url_for('login') }}">Sign in to vote</a></p>
     <p><a href="{{ url_for('anniversary_register') }}">Request an Anniversary account</a></p>
+    {% endif %}
     {% endif %}
   </section>
 
