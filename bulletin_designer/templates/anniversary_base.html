@@ -3,22 +3,34 @@
 {% block site_header %}
 <header class="anniversary-header" role="banner">
   <div class="anniversary-header-inner">
+    {% if g.anniversary_rsvp_only and not (g.user and g.user.role in ('admin', 'editor')) %}
+    <div class="anniversary-brand">
+      <img src="{{ url_for('static', filename='anniversary/logo-concept-2.png') }}" alt="">
+      <span><strong>St. Peter the Fisherman</strong><small>65th Anniversary</small></span>
+    </div>
+    {% else %}
     <a class="anniversary-brand" href="{{ url_for('anniversary') }}">
       <img src="{{ url_for('static', filename='anniversary/logo-concept-2.png') }}" alt="">
       <span><strong>St. Peter the Fisherman</strong><small>65th Anniversary</small></span>
     </a>
+    {% endif %}
     <nav aria-label="Anniversary">
+      {% if not g.anniversary_rsvp_only or (g.user and g.user.role in ('admin', 'editor')) %}
       <a href="{{ url_for('anniversary') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary' }}>Home</a>
-      <a href="{{ url_for('anniversary_rsvp_page') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_rsvp_page', 'anniversary_rsvp') }}>RSVP</a>
+      {% endif %}
+      <a href="{{ url_for('anniversary') if g.anniversary_rsvp_only and not (g.user and g.user.role in ('admin', 'editor')) else url_for('anniversary_rsvp_page') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary', 'anniversary_rsvp_page', 'anniversary_rsvp') }}>RSVP</a>
+      {% if not g.anniversary_rsvp_only or (g.user and g.user.role in ('admin', 'editor')) %}
       <a href="{{ url_for('anniversary_teams') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_teams', 'anniversary_volunteer') }}>Teams &amp; Volunteers</a>
       <a href="{{ url_for('anniversary_ministries') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_ministries', 'anniversary_ministry_idea') }}>Ministries</a>
       <a href="{{ url_for('anniversary_graphics') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_graphics' }}>Graphics</a>
       <a href="{{ url_for('anniversary_history_stories') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_history_stories' }}>Stories</a>
       <a href="{{ url_for('anniversary_history_photos') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_history_photos' }}>Photos</a>
+      {% endif %}
       {% if g.user and g.user.role in ('admin', 'editor') %}
       <a href="{{ url_for('anniversary_admin') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_admin' }}>Admin</a>
       {% endif %}
-      {% if g.user and g.user.role == 'anniversary' %}
+      {% if g.anniversary_rsvp_only and not (g.user and g.user.role in ('admin', 'editor')) %}
+      {% elif g.user and g.user.role == 'anniversary' %}
       <a class="back-to-bulletin" href="{{ url_for('password') }}">My Account</a>
       {% else %}
       <a class="back-to-bulletin" href="{{ url_for('dashboard') if g.user else url_for('login') }}">Back to Bulletin</a>

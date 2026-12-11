@@ -983,6 +983,7 @@ def create_app(config=None):
     @app.before_request
     def load_user():
         g.user = None
+        g.anniversary_rsvp_only = False
         uid = session.get("uid")
         if uid:
             g.user = db().execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
@@ -1012,6 +1013,21 @@ def create_app(config=None):
             if request.endpoint == "dashboard":
                 return redirect(url_for("anniversary"))
             abort(403)
+
+    @app.before_request
+    def enforce_anniversary_rsvp_only():
+        if not request.path.startswith("/65th-anniversary"):
+            return
+        row = db().execute("SELECT v FROM meta WHERE k='anniversary_rsvp_only'").fetchone()
+        g.anniversary_rsvp_only = bool(row and row["v"] == "1")
+        if not g.anniversary_rsvp_only:
+            return
+        if g.user and g.user["role"] in ("admin", "editor"):
+            return
+        allowed = {"anniversary", "anniversary_rsvp_page", "anniversary_rsvp",
+                   "anniversary_family_lookup"}
+        if request.endpoint not in allowed:
+            return redirect(url_for("anniversary"))
 
     app.jinja_env.globals["csrf"] = lambda: session.get("csrf", "")
 
@@ -2409,6 +2425,8 @@ def create_app(config=None):
 
     @app.route("/65th-anniversary")
     def anniversary():
+        if g.anniversary_rsvp_only and not (g.user and g.user["role"] in ("admin", "editor")):
+            return anniversary_rsvp_page()
         events = db().execute("""SELECT * FROM anniversary_events
             WHERE published=1 ORDER BY event_date, position, id""").fetchall()
         return render_template("anniversary.html", events=events)
@@ -2436,6 +2454,12 @@ def create_app(config=None):
             family_by_event[event["id"]] = {"household": household, "members": members}
         return render_template("anniversary_rsvp.html", events=events, family_by_event=family_by_event)
 
+    def anniversary_rsvp_url(event_id=None):
+        endpoint = "anniversary" if g.anniversary_rsvp_only and not (
+            g.user and g.user["role"] in ("admin", "editor")) else "anniversary_rsvp_page"
+        target = url_for(endpoint)
+        return target + (f"#event-{event_id}" if event_id else "")
+
     def normalized_anniversary_phone(value):
         digits = re.sub(r"\D", "", value or "")
         return digits[-10:] if len(digits) >= 10 else digits
@@ -2451,7 +2475,7 @@ def create_app(config=None):
         phone = normalized_anniversary_phone(request.form.get("phone", "").strip())[:20]
         if not email and len(phone) < 7:
             flash("Enter a registered email address or phone number.", "error")
-            return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
+            return redirect(anniversary_rsvp_url(event_id))
         conditions, values = [], []
         if email:
             conditions.extend(("p.email=?", "m.email=?"))
@@ -2476,7 +2500,7 @@ def create_app(config=None):
                 verified[str(event_id)] = family["id"]
                 session["anniversary_verified_families"] = verified
                 flash("Family found. Select each registered family member who will attend.", "ok")
-        return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
+        return redirect(anniversary_rsvp_url(event_id))
 
     @app.route("/65th-anniversary/graphics")
     def anniversary_graphics():
@@ -3378,7 +3402,7 @@ def create_app(config=None):
             abort(404)
         if not event["rsvp_open"]:
             flash("RSVPs are not open for this event.", "error")
-            return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
+            return redirect(anniversary_rsvp_url(event_id))
 
         name = request.form.get("name", "").strip()
         email = request.form.get("email", "").strip().lower()[:200]
@@ -3466,7 +3490,7 @@ def create_app(config=None):
         if errors:
             for message in errors:
                 flash(message, "error")
-            return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
+            return redirect(anniversary_rsvp_url(event_id))
 
         cursor = conn.execute("""INSERT INTO anniversary_rsvps
             (event_id,name,contact,party_count,notes,created,parishioner_id) VALUES(?,?,?,?,?,?,?)""",
@@ -3480,7 +3504,7 @@ def create_app(config=None):
                          (cursor.lastrowid, member["id"], member_name))
         conn.commit()
         flash("Thank you. Your RSVP has been received.", "ok")
-        return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
+        return redirect(anniversary_rsvp_url(event_id))
 
     @app.route("/")
     @need()
@@ -7315,6 +7339,7 @@ def create_app(config=None):
             action = request.form.get("action")
             if admin_section in ("overview", "all"):
                 admin_section = {
+                    "rsvp_only_mode": "overview",
                     "add_concept": "graphics", "save_concept": "graphics",
                     "delete_concept": "graphics", "results_visibility": "graphics",
                     "import_history_photos": "history", "save_history_photo": "history",
@@ -7336,7 +7361,7 @@ def create_app(config=None):
                     "deactivate_anniversary_user": "users", "delete_anniversary_user": "users",
                     "add_event": "events", "save_event": "events", "delete_rsvp": "events",
                 }.get(action, "overview")
-            admin_actions = ("add_concept", "save_concept", "delete_concept", "results_visibility", "add_team",
+            admin_actions = ("rsvp_only_mode", "add_concept", "save_concept", "delete_concept", "results_visibility", "add_team",
                              "import_history_photos", "save_history_photo", "delete_history_photo",
                              "add_history_story", "import_history_story",
                              "save_history_story", "delete_history_story",
@@ -7351,7 +7376,16 @@ def create_app(config=None):
                              "delete_anniversary_user")
             if action in admin_actions and g.user["role"] != "admin":
                 abort(403)
-            if action in ("add_event", "save_event"):
+            if action == "rsvp_only_mode":
+                enabled = "1" if request.form.get("enabled") else "0"
+                conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_rsvp_only',?)
+                    ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (enabled,))
+                conn.commit()
+                g.anniversary_rsvp_only = enabled == "1"
+                flash("RSVP-only mode enabled. Public visitors can now access only RSVP."
+                      if enabled == "1"
+                      else "RSVP-only mode disabled. Public Anniversary sections are available again.", "ok")
+            elif action in ("add_event", "save_event"):
                 event_date = request.form.get("event_date", "").strip()
                 try:
                     event_date = date.fromisoformat(event_date).isoformat()

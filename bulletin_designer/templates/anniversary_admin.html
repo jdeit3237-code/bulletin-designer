@@ -2,6 +2,21 @@
 {% block content %}
 <h1>65th Anniversary administration</h1>
 <p>Choose an area to manage anniversary members, volunteers, events, RSVPs, graphics, history stories and photos, and ministries.</p>
+{% if g.user.role == 'admin' %}
+<section class="anniversary-admin-visibility" aria-labelledby="anniversary-public-visibility">
+  <h2 id="anniversary-public-visibility">Public Anniversary visibility</h2>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="rsvp_only_mode">
+    <label>
+      <input type="checkbox" name="enabled" value="1" {{ 'checked' if g.anniversary_rsvp_only }}>
+      Show RSVP only
+    </label>
+    <p class="small">When enabled, public visitors are redirected to RSVP and cannot open Home, Teams, Ministries, Graphics, Stories, or Photos. Administrators and editors retain access.</p>
+    <button class="btn">Save public visibility</button>
+  </form>
+</section>
+{% endif %}
 <nav class="anniversary-admin-nav" aria-label="Anniversary administration">
   <a href="{{ url_for('anniversary_admin') }}" {{ 'aria-current=page' if admin_section == 'overview' }}>Overview</a>
   {% if g.user.role == 'admin' %}

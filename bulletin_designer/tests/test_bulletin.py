@@ -137,6 +137,40 @@ def test_anniversary_header_does_not_replace_bulletin_header(app):
     assert dashboard.index("Visit the 65th Anniversary page") < dashboard.index("Weekly bulletins")
 
 
+def test_anniversary_admin_can_enable_rsvp_only_mode(app):
+    admin = setup_admin(app)
+    enabled = admin.post("/65th-anniversary/admin", data={
+        "action": "rsvp_only_mode", "enabled": "1",
+        "csrf": tok(admin, "/65th-anniversary/admin"),
+    }, follow_redirects=True)
+    assert "RSVP-only mode enabled" in enabled.text
+    assert 'name="enabled" value="1" checked' in enabled.text
+
+    public = app.test_client()
+    rsvp = public.get("/65th-anniversary")
+    assert rsvp.status_code == 200
+    assert "<h1>Anniversary RSVP</h1>" in rsvp.text
+    assert ">RSVP</a>" in rsvp.text
+    assert ">Home</a>" not in rsvp.text
+    assert ">Graphics</a>" not in rsvp.text
+    assert "Back to Bulletin" not in rsvp.text
+    assert ">My Account</a>" not in rsvp.text
+    assert rsvp.text.count('href="/65th-anniversary"') == 1
+    for path in ("/65th-anniversary/graphics", "/65th-anniversary/history/stories",
+                 "/65th-anniversary/history/photos"):
+        response = public.get(path)
+        assert response.status_code == 302
+        assert response.headers["Location"].endswith("/65th-anniversary")
+
+    assert admin.get("/65th-anniversary/graphics").status_code == 200
+    disabled = admin.post("/65th-anniversary/admin", data={
+        "action": "rsvp_only_mode",
+        "csrf": tok(admin, "/65th-anniversary/admin"),
+    }, follow_redirects=True)
+    assert "RSVP-only mode disabled" in disabled.text
+    assert public.get("/65th-anniversary/graphics").status_code == 200
+
+
 def test_anniversary_rsvp_validates_and_is_visible_to_admin(app):
     public = app.test_client()
     token = tok(public, "/65th-anniversary/rsvp")
