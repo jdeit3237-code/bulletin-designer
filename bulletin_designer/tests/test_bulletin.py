@@ -695,14 +695,17 @@ def test_anniversary_member_directory_defaults_to_no_access_and_grants_user(app)
 
 def test_anniversary_user_base_requires_admin_approval_and_limits_access(app):
     applicant = app.test_client()
+    request_page = applicant.get("/65th-anniversary/register")
+    assert "access to Bulletin editing" not in request_page.text
+    assert "logo voting" not in request_page.text
+    assert 'name="password"' not in request_page.text
+    assert "receive an email with a link to create your password" in request_page.text
+    assert "input[type=email]" in open(CSS).read()
     requested = applicant.post("/65th-anniversary/register", data={
         "display_name": "Anniversary Participant", "email": "participant@example.org",
-        "password": "participant-password", "again": "participant-password",
         "csrf": tok(applicant, "/65th-anniversary/register"),
     }, follow_redirects=True)
-    assert "account request was received" in requested.text
-    pending_login = login(applicant, "participant@example.org", "participant-password")
-    assert "awaiting administrator approval" in pending_login.text
+    assert "access request was received" in requested.text
 
     admin = setup_admin(app)
     review = admin.get("/admin/anniversary")
@@ -716,9 +719,17 @@ def test_anniversary_user_base_requires_admin_approval_and_limits_access(app):
         "action": "approve_anniversary_user", "user_id": str(user_id),
         "csrf": tok(admin, "/admin/anniversary"),
     }, follow_redirects=True)
-    assert "can now sign in" in approved.text
+    assert "approved and an access email was sent" in approved.text
+    assert "Bulletin" not in app.outbox[-1][2]
+    invitation = re.search(r"http\S*/register/\S+", app.outbox[-1][2]).group(0)
 
     member = app.test_client()
+    registration_path = "/register/" + invitation.rsplit("/", 1)[1]
+    completed = member.post(registration_path, data={
+        "new": "participant-password", "again": "participant-password",
+        "csrf": tok(member, registration_path),
+    }, follow_redirects=True)
+    assert completed.request.path == "/65th-anniversary"
     signed_in = login(member, "participant@example.org", "participant-password")
     assert signed_in.request.path == "/65th-anniversary"
     assert member.get("/", follow_redirects=True).request.path == "/65th-anniversary"

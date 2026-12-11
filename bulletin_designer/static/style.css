@@ -72,7 +72,7 @@ main { max-width: 1000px; margin: 1.5em auto; padding: 0 1.2em; }
 .flash { padding: .6em 1em; border-left: 6px solid; margin: 1em 0; background: #f3f6fa; }
 .flash.error { border-color: var(--err); color: var(--err); } .flash.ok { border-color: var(--ok); color: var(--ok); }
 label { display: block; font-weight: bold; margin: .9em 0 .2em; }
-input[type=text], input[type=password], input[type=date], input[type=number], select, textarea, input[type=file] {
+input[type=text], input[type=email], input[type=tel], input[type=password], input[type=date], input[type=number], select, textarea, input[type=file] {
   width: 100%; font: inherit; padding: .5em; border: 2px solid #5b6b80; border-radius: 4px; }
 textarea { min-height: 14em; }
 .btn, button.btn { display: inline-block; background: var(--blue); color: #fff; border: 0; padding: .55em 1.1em;

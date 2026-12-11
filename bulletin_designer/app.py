@@ -2163,23 +2163,21 @@ def create_app(config=None):
         if request.method == "POST":
             name = request.form.get("display_name", "").strip()[:160]
             email = request.form.get("email", "").strip().lower()[:200]
-            password = request.form.get("password", "")
             if len(name) < 2:
                 flash("Enter your name.", "error")
             elif not EMAIL_RE.match(email):
                 flash("Enter a valid email address.", "error")
-            elif len(password) < 10 or password != request.form.get("again", ""):
-                flash("Type the same password twice, at least 10 characters.", "error")
             elif db().execute("SELECT id FROM users WHERE username=? OR email=?", (email, email)).fetchone():
                 flash("An account already uses that email address. Sign in or reset its password.", "error")
             else:
                 conn = db()
                 conn.execute("""INSERT INTO users
                     (username,email,display_name,pw_hash,role,must_reset,active,anniversary_access)
-                    VALUES(?,?,?,?,?,0,0,1)""",
-                             (email, email, name, generate_password_hash(password), "anniversary"))
+                    VALUES(?,?,?,?,?,1,0,1)""",
+                             (email, email, name,
+                              generate_password_hash(secrets.token_urlsafe(24)), "anniversary"))
                 conn.commit()
-                flash("Your anniversary account request was received. You can sign in after an administrator approves it.", "ok")
+                flash("Your anniversary access request was received. If it is approved, you will receive an email with a link to create your password.", "ok")
                 return redirect(url_for("login"))
         return render_template("anniversary_register.html")
 
@@ -2245,7 +2243,7 @@ def create_app(config=None):
         link = url_for("register", token=make_token(u["id"], "invite", 24 * 7), _external=True)
         body = ("Hello %s,\n\nYou have been granted access to the St. Peter 65th Anniversary site.\n"
                 "Open this link to choose your password and finish registering (good for 7 days):\n\n%s\n\n"
-                "Your sign-in is this email address. This account does not provide Bulletin editing access.\n"
+                "Your sign-in is this email address.\n"
                 % (u["display_name"] or u["username"], link))
         return send_mail(u["email"], "Finish setting up your anniversary account", body), link
 
@@ -6981,11 +6979,18 @@ def create_app(config=None):
                                  (1 if request.form.get("logo_vote") else 0, user_id))
                     flash(f"{user['display_name']}'s Anniversary permissions were saved.", "ok")
                 elif action == "approve_anniversary_user":
-                    conn.execute("""UPDATE users SET active=1, anniversary_access=1
-                        WHERE id=?""", (user_id,))
+                    conn.execute("""UPDATE users SET active=1, anniversary_access=1, must_reset=1,
+                        pw_hash=? WHERE id=?""",
+                                 (generate_password_hash(secrets.token_urlsafe(24)), user_id))
                     conn.execute("""UPDATE anniversary_family_members SET access_level='anniversary'
                         WHERE user_id=?""", (user_id,))
-                    flash(f"{user['display_name']} can now sign in to the anniversary site.", "ok")
+                    conn.commit()
+                    approved_user = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+                    sent, link = invite_anniversary_user(approved_user)
+                    flash((f"{user['display_name']} was approved and an access email was sent." if sent else
+                           f"{user['display_name']} was approved, but email was not sent. "
+                           f"Copy this registration link and send it yourself: {link}"),
+                          "ok" if sent else "error")
                 elif action == "deactivate_anniversary_user":
                     conn.execute("""UPDATE users SET anniversary_access=0, logo_vote=0
                         WHERE id=?""", (user_id,))
