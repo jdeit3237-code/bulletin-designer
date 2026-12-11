@@ -47,6 +47,21 @@ Reload the web app and open `https://YOURUSERNAME.pythonanywhere.com/`. Sign in 
 - Back up `~/bulletin_data` regularly (download `bulletin.db` and `uploads/` from the Files tab).
 - Free-tier files and outbound internet are limited; the optional AI assistant needs outbound access to your provider.
 
+### Optional daily iCloud history-photo check
+First, sign in as an administrator and save the public Shared Album link under
+**65th Anniversary > Photos > Import new photos from iCloud**. Test it once with
+the on-page button. Then add a daily PythonAnywhere scheduled task:
+
+```bash
+cd /home/YOURUSERNAME/bulletin-designer && \
+/home/YOURUSERNAME/.virtualenvs/bulletin/bin/flask --app bulletin_designer.app sync-icloud-history
+```
+
+Each run imports at most 25 new photos whose captions match Birthdays,
+Anniversaries, Communion, or Confirmation. Source photo identifiers prevent
+duplicates. Imported photos remain private drafts until an administrator reviews
+their captions, alternative text, categories, and publication status.
+
 ## Moving to another host later
 1. Admin > Users > **Download backup (.zip)** (database, users, photos, documents in one file).
 2. Deploy the app on the new host (any Python 3.9+ host; set `SECRET_KEY`, `BULLETIN_DB`, `BULLETIN_UPLOADS`, install `weasyprint`).

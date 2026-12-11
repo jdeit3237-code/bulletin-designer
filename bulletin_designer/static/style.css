@@ -794,6 +794,26 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
   border-radius: 10px; background: var(--ann-cream); }
 .history-story-transcript summary { color: var(--ann-navy); font-weight: bold; cursor: pointer; }
 .history-story-transcript[open] summary { padding-bottom: .7em; border-bottom: 1px solid var(--ann-line); }
+.history-story-card { width: min(100%, 19em); }
+.history-story-card > summary { display: block; padding: .7em; color: var(--ann-navy);
+  border: 2px solid var(--ann-gold); border-radius: 12px; background: #fff; cursor: pointer;
+  text-align: center; box-shadow: 0 5px 16px rgba(6,43,79,.12); }
+.history-story-card > summary::-webkit-details-marker { display: none; }
+.history-story-card > summary:hover, .history-story-card > summary:focus-visible {
+  transform: translateY(-2px); box-shadow: 0 9px 22px rgba(6,43,79,.2); }
+.history-story-card > summary img { display: block; width: 100%; max-height: 24em;
+  object-fit: contain; border: 1px solid var(--ann-line); background: #f4f1e8; }
+.history-story-card > summary span, .history-story-card > summary small { display: block; }
+.history-story-card > summary span { padding-top: .65em; font-weight: bold; }
+.history-story-card > summary small { padding-top: .25em; color: #405d75; }
+.history-story-card-details { padding: 1em .2em .2em; }
+.history-story-card-details time { color: var(--ann-blue); font-weight: bold; }
+.history-photo-categories { margin: 1em 0; padding: .8em 1em; border: 1px solid var(--ann-line);
+  border-radius: 10px; background: var(--ann-cream); }
+.history-photo-categories legend { color: var(--ann-navy); font-weight: bold; }
+.history-photo-categories > label:has(input[type="checkbox"]) { display: inline-flex; align-items: center;
+  width: auto; margin: .25em .8em .45em 0; gap: .35em; }
+.history-photo-categories input[type="checkbox"] { width: auto; margin: 0; }
 .admin-add-event { margin: 1.5em 0 2.5em; padding: 1em; border: 2px solid var(--line); border-radius: 8px; }
 .history-gathering-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.4em; }
 .history-gathering-links a { display: flex; min-height: 13em; flex-direction: column; justify-content: center;

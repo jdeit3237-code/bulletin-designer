@@ -3,8 +3,13 @@
 <div class="anniversary-page anniversary-subpage">
   <header class="anniversary-page-title">
     <p class="eyebrow">History gathering area</p>
-    <h1>Historical Stories &amp; Milestones</h1>
-    <p>Read verified parish memories and help gather additional stories. Submitted material remains private until an administrator reviews and publishes it.</p>
+    <h1>{{ 'Import & Manage Stories' if manage else 'Historical Stories & Milestones' }}</h1>
+    <p>{{ 'Add stories, import documents, review searchable text, and prepare drafts for publication.' if manage else 'Read and search verified parish memories and milestones.' }}</p>
+    {% if manage %}
+    <p><a class="btn secondary" href="{{ url_for('anniversary_history_stories') }}">View published stories</a></p>
+    {% elif can_contribute_history() %}
+    <p><a class="btn" href="{{ url_for('anniversary_history_stories_import_page') }}">Import or manage stories</a></p>
+    {% endif %}
   </header>
 
   <form method="get" class="history-search">
@@ -12,10 +17,10 @@
     <input id="story-search" name="q" type="search" maxlength="200" value="{{ q }}"
       placeholder="Title, story text, or source">
     <button class="btn secondary">Search</button>
-    {% if q %}<a class="btn secondary" href="{{ url_for('anniversary_history_stories') }}">Clear</a>{% endif %}
+    {% if q %}<a class="btn secondary" href="{{ url_for(request.endpoint) }}">Clear</a>{% endif %}
   </form>
 
-  {% if can_contribute_history() %}
+  {% if manage %}
   <section class="history-contribute" aria-labelledby="story-contribute-title">
     <h2 id="story-contribute-title">Contribute a story</h2>
     <div class="history-story-import">
@@ -54,39 +59,40 @@
   {% endif %}
 
   <section class="history-story-list" aria-labelledby="published-stories">
-    <h2 id="published-stories">{{ 'Stories and drafts' if g.user and g.user.role == 'admin' else 'Historical stories' }}</h2>
+    <h2 id="published-stories">{{ 'Stories and drafts' if manage else 'Historical stories' }}</h2>
     {% for story in stories %}
     <article class="{{ 'history-draft' if not story.published }}">
       {% if not story.published %}<p class="history-status">Private draft awaiting review</p>{% endif %}
-      {% if story.published and not (g.user and g.user.role == 'admin') %}
+      {% if not manage %}
+        {% if story.document_filename and story.document_thumbnail %}
+        <details class="history-story-card">
+          <summary>
+            <img src="{{ url_for('anniversary_history_story_thumbnail', story_id=story.id) }}"
+              alt="First-page preview of {{ story.title }}" loading="lazy">
+            <span>{{ story.title }}</span>
+            <small>Click to view date and searchable text</small>
+          </summary>
+          <div class="history-story-card-details">
+            {% if story.story_date %}<time datetime="{{ story.story_date }}">{{ long_date(story.story_date) }}</time>{% endif %}
+            <div class="history-document-actions">
+              {% if story.document_mimetype == 'application/pdf' %}
+              <a class="btn" href="{{ url_for('anniversary_history_story_document', story_id=story.id) }}"
+                target="_blank" rel="noopener">View PDF</a>
+              {% endif %}
+              <a class="btn secondary" href="{{ url_for('anniversary_history_story_document', story_id=story.id, download=1) }}">Download {{ 'PDF' if story.document_mimetype == 'application/pdf' else 'original document' }}</a>
+            </div>
+            <div class="history-story-body">{{ story.body }}</div>
+            {% if story.source %}<p class="history-story-source">Source: {{ story.source }}</p>{% endif %}
+          </div>
+        </details>
+        {% else %}
         <header>
           <h3>{{ story.title }}</h3>
           {% if story.story_date %}<time datetime="{{ story.story_date }}">{{ long_date(story.story_date) }}</time>{% endif %}
         </header>
-        {% if story.document_filename %}
-        {% if story.document_thumbnail %}
-        <a class="history-pdf-preview" href="{{ url_for('anniversary_history_story_document', story_id=story.id) }}"
-          target="_blank" rel="noopener" aria-label="View PDF: {{ story.title }}">
-          <img src="{{ url_for('anniversary_history_story_thumbnail', story_id=story.id) }}"
-            alt="First-page preview of {{ story.title }}" loading="lazy">
-          <span>Click preview to view the full PDF</span>
-        </a>
-        {% endif %}
-        <div class="history-document-actions">
-          {% if story.document_mimetype == 'application/pdf' %}
-          <a class="btn" href="{{ url_for('anniversary_history_story_document', story_id=story.id) }}"
-            target="_blank" rel="noopener">View PDF</a>
-          {% endif %}
-          <a class="btn secondary" href="{{ url_for('anniversary_history_story_document', story_id=story.id, download=1) }}">Download {{ 'PDF' if story.document_mimetype == 'application/pdf' else 'original document' }}</a>
-        </div>
-        <details class="history-story-transcript">
-          <summary>Read searchable text</summary>
-          <div class="history-story-body">{{ story.body }}</div>
-        </details>
-        {% else %}
         <div class="history-story-body">{{ story.body }}</div>
-        {% endif %}
         {% if story.source %}<p class="history-story-source">Source: {{ story.source }}</p>{% endif %}
+        {% endif %}
       {% else %}
         <form method="post" action="{{ url_for('anniversary_history_story_save', story_id=story.id) }}">
           <input type="hidden" name="csrf" value="{{ csrf() }}">

@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import re
 import sys
@@ -272,13 +273,23 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatc
     contributor = register_user(app, admin, "history@example.org", "anniversary",
                                 anniversary_access=True)
     photos_page = "/65th-anniversary/history/photos"
+    photos_import_page = photos_page + "/import"
     stories_page = "/65th-anniversary/history/stories"
+    stories_import_page = stories_page + "/import"
+    assert "Search photos" in app.test_client().get(photos_page).text
+    assert "Submit photos for review" not in app.test_client().get(photos_page).text
+    assert "Search stories" in app.test_client().get(stories_page).text
+    assert "Import story for review" not in app.test_client().get(stories_page).text
+    assert "Submit photos for review" in contributor.get(photos_import_page).text
+    assert "Import story for review" in contributor.get(stories_import_page).text
 
     section = admin.post("/65th-anniversary/history/sections", data={
         "action": "add", "name": "Early parish years",
-        "csrf": tok(admin, photos_page),
+        "csrf": tok(admin, photos_import_page),
     }, follow_redirects=True)
     assert "Early parish years" in section.text
+    for category in ("Birthdays", "Anniversaries", "Communion", "Confirmation"):
+        assert category in section.text
 
     imported_photos = contributor.post("/65th-anniversary/history/photos/upload", data={
         "source": "Parish archive",
@@ -287,7 +298,7 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatc
             (_card(1200, 800, "navy"), "first-photo.png"),
             (_card(800, 1200, "gold"), "second-photo.png"),
         ],
-        "csrf": tok(contributor, photos_page),
+        "csrf": tok(contributor, photos_import_page),
     }, content_type="multipart/form-data", follow_redirects=True)
     assert "Submitted 2 historical photos" in imported_photos.text
     assert "Private draft awaiting review" in imported_photos.text
@@ -306,21 +317,32 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatc
     assert app.test_client().get(f"/65th-anniversary/history/photos/{first_photo_id}").status_code == 404
     assert contributor.get(f"/65th-anniversary/history/photos/{first_photo_id}").status_code == 200
     assert contributor.post(f"/65th-anniversary/history/photos/{first_photo_id}/delete", data={
-        "csrf": tok(contributor, photos_page),
+        "csrf": tok(contributor, photos_import_page),
     }).status_code == 403
 
+    conn = sqlite3.connect(app.config["DATABASE"])
+    category_ids = dict(conn.execute("""SELECT name,id FROM anniversary_history_sections
+        WHERE name IN ('Birthdays','Anniversaries')""").fetchall())
+    conn.close()
     published_photo = admin.post(f"/65th-anniversary/history/photos/{first_photo_id}/save", data={
         "title": "Parish gathering", "alt": "Parishioners gathered outside the church",
         "caption": "A verified parish gathering.", "photo_date": "1985-04-14",
-        "source": "Parish archive", "section_id": "1", "position": "2", "published": "1",
-        "csrf": tok(admin, photos_page),
+        "source": "Parish archive",
+        "section_ids": [str(category_ids["Birthdays"]), str(category_ids["Anniversaries"])],
+        "new_category": "Parish Life", "position": "2", "published": "1",
+        "csrf": tok(admin, photos_import_page),
     }, follow_redirects=True)
     assert "Historical photo saved" in published_photo.text
     public_history = app.test_client().get(photos_page)
     assert "Parish gathering" in public_history.text
     assert "Sunday, April 14, 1985" in public_history.text
     assert "A verified parish gathering." in public_history.text
-    assert "Early parish years" in public_history.text
+    assert "Birthdays, Anniversaries, Parish Life" in public_history.text
+    assert public_history.text.count("Parish gathering") >= 1
+    assert "Parish gathering" in app.test_client().get(
+        photos_page + f"?section={category_ids['Birthdays']}").text
+    assert "Parish gathering" in app.test_client().get(
+        photos_page + f"?section={category_ids['Anniversaries']}").text
     assert app.test_client().get(f"/65th-anniversary/history/photos/{first_photo_id}").status_code == 200
 
     favorite = contributor.post(f"/65th-anniversary/history/photos/{first_photo_id}/favorite", data={
@@ -335,7 +357,7 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatc
         "title": "A parish milestone",
         "body": "Verified first paragraph.\n\nVerified second paragraph.",
         "story_date": "1990-06-01", "source": "Parish records",
-        "csrf": tok(contributor, stories_page),
+        "csrf": tok(contributor, stories_import_page),
     }, follow_redirects=True)
     assert "submitted as a private draft" in manual_story.text
     assert "A parish milestone" not in app.test_client().get(stories_page).text
@@ -343,12 +365,12 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatc
     story_id = conn.execute("SELECT id FROM anniversary_history_stories ORDER BY id LIMIT 1").fetchone()[0]
     conn.close()
     assert contributor.post(f"/65th-anniversary/history/stories/{story_id}/delete", data={
-        "csrf": tok(contributor, stories_page),
+        "csrf": tok(contributor, stories_import_page),
     }).status_code == 403
     published_story = admin.post(f"/65th-anniversary/history/stories/{story_id}/save", data={
         "title": "A parish milestone", "body": "Verified first paragraph.\n\nVerified second paragraph.",
         "story_date": "1990-06-01", "source": "Parish records", "position": "1",
-        "published": "1", "csrf": tok(admin, stories_page),
+        "published": "1", "csrf": tok(admin, stories_import_page),
     }, follow_redirects=True)
     assert "Historical story saved" in published_story.text
     public_stories = app.test_client().get(stories_page)
@@ -364,7 +386,7 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatc
     pdf_bytes = pdf.getvalue()
     imported_pdf = contributor.post("/65th-anniversary/history/stories/import", data={
         "story_document": (pdf, "parish-history.pdf"),
-        "source": "Anniversary committee", "csrf": tok(contributor, stories_page),
+        "source": "Anniversary committee", "csrf": tok(contributor, stories_import_page),
     }, content_type="multipart/form-data", follow_redirects=True)
     assert "imported as a private draft" in imported_pdf.text
     assert "Imported PDF history story text" in imported_pdf.text
@@ -397,12 +419,15 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatc
     published_pdf = admin.post(f"/65th-anniversary/history/stories/{pdf_story_id}/save", data={
         "title": pdf_title, "body": pdf_body, "story_date": "2018-10-19",
         "source": "Anniversary committee", "position": "2", "published": "1",
-        "csrf": tok(admin, stories_page),
+        "csrf": tok(admin, stories_import_page),
     }, follow_redirects=True)
     assert "Historical story saved" in published_pdf.text
     assert "View PDF" in published_pdf.text
     assert "Download original" in published_pdf.text
-    assert "Click preview to view the full PDF" in published_pdf.text
+    assert "Click to view date and searchable text" in app.test_client().get(stories_page).text
+    editable_pdf = admin.get(stories_import_page)
+    assert "Download original" in editable_pdf.text
+    assert "Searchable transcript" in editable_pdf.text
     public_pdf = app.test_client().get(pdf_url)
     assert public_pdf.status_code == 200 and public_pdf.data == pdf_bytes
     assert app.test_client().get(thumbnail_url).data.startswith(b"\x89PNG")
@@ -410,7 +435,7 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatc
     assert "Parish History" in searchable.text
     assert "View PDF" in searchable.text
     assert "Download PDF" in searchable.text
-    assert "Read searchable text" in searchable.text
+    assert "Click to view date and searchable text" in searchable.text
 
     docx = io.BytesIO()
     with zipfile.ZipFile(docx, "w") as archive:
@@ -421,13 +446,13 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatc
     docx.seek(0)
     imported_word = contributor.post("/65th-anniversary/history/stories/import", data={
         "story_document": (docx, "anniversary-memories.docx"),
-        "source": "", "csrf": tok(contributor, stories_page),
+        "source": "", "csrf": tok(contributor, stories_import_page),
     }, content_type="multipart/form-data", follow_redirects=True)
     assert "imported as a private draft" in imported_word.text
     assert "Imported Word history story text" in imported_word.text
 
     deleted_pdf = admin.post(f"/65th-anniversary/history/stories/{pdf_story_id}/delete", data={
-        "csrf": tok(admin, stories_page),
+        "csrf": tok(admin, stories_import_page),
     }, follow_redirects=True)
     assert "Historical story deleted" in deleted_pdf.text
     assert not os.path.exists(pdf_path)
@@ -436,10 +461,115 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatc
     assert app.test_client().get(thumbnail_url).status_code == 404
 
     deleted = admin.post(f"/65th-anniversary/history/photos/{second_photo_id}/delete", data={
-        "csrf": tok(admin, photos_page),
+        "csrf": tok(admin, photos_import_page),
     }, follow_redirects=True)
     assert "Historical photo deleted" in deleted.text
     assert not os.path.exists(os.path.join(app.config["UPLOAD_DIR"], second_filename))
+
+
+def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
+    import sqlite3
+
+    album_url = "https://www.icloud.com/sharedalbum/#D2testAlbumToken"
+    image_bytes = _card(800, 600, "navy").getvalue()
+    photos = [
+        {"photoGuid": "birthday-1", "batchGuid": "birthday-batch",
+         "caption": "October 2026 birthdays", "dateCreated": "2026-10-04T14:00:00Z",
+         "batchDateCreated": "2026-10-04T15:00:00Z",
+         "contributorFullName": "Parish Photographer",
+         "derivatives": {"large": {"checksum": "birthday-check-1", "width": "1600", "height": "1200"}}},
+        {"photoGuid": "birthday-2", "batchGuid": "birthday-batch",
+         "caption": "", "dateCreated": "2026-10-04T14:01:00Z",
+         "batchDateCreated": "2026-10-04T15:00:00Z",
+         "contributorFullName": "Parish Photographer",
+         "derivatives": {"large": {"checksum": "birthday-check-2", "width": "1600", "height": "1200"}}},
+        {"photoGuid": "anniversary-1", "batchGuid": "anniversary-batch",
+         "caption": "Wedding anniversaries", "dateCreated": "2026-09-06T14:00:00Z",
+         "batchDateCreated": "2026-09-06T15:00:00Z",
+         "contributorFullName": "Parish Photographer",
+         "derivatives": {"large": {"checksum": "anniversary-check", "width": "1600", "height": "1200"}}},
+        {"photoGuid": "communion-1", "batchGuid": "communion-batch",
+         "caption": "First Communion", "dateCreated": "2026-05-03T14:00:00Z",
+         "batchDateCreated": "2026-05-03T15:00:00Z",
+         "contributorFullName": "Parish Photographer",
+         "derivatives": {"large": {"checksum": "communion-check", "width": "1600", "height": "1200"}}},
+        {"photoGuid": "other-1", "batchGuid": "other-batch",
+         "caption": "Sunday Mass", "dateCreated": "2026-04-05T14:00:00Z",
+         "batchDateCreated": "2026-04-05T15:00:00Z",
+         "contributorFullName": "Parish Photographer",
+         "derivatives": {"large": {"checksum": "other-check", "width": "1600", "height": "1200"}}},
+    ]
+    checksums = {
+        photo["photoGuid"]: next(iter(photo["derivatives"].values()))["checksum"]
+        for photo in photos
+    }
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        url = req.full_url if hasattr(req, "full_url") else req
+        if url.endswith("/webstream"):
+            return FakeResponse(json.dumps({"photos": photos, "streamCtag": "test"}).encode())
+        if url.endswith("/webasseturls"):
+            requested = json.loads(req.data)["photoGuids"]
+            return FakeResponse(json.dumps({
+                "locations": {"images.example": {"scheme": "https"}},
+                "items": {
+                    checksums[guid]: {
+                        "url_location": "images.example",
+                        "url_path": f"/{checksums[guid]}.jpg",
+                    } for guid in requested
+                },
+            }).encode())
+        if url.startswith("https://images.example/"):
+            return FakeResponse(image_bytes)
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr("bulletin_designer.app.urllib.request.urlopen", fake_urlopen)
+    admin = setup_admin(app)
+    photos_page = "/65th-anniversary/history/photos"
+    photos_import_page = photos_page + "/import"
+    page = admin.get(photos_import_page)
+    assert "Check iCloud for new photos" in page.text
+    result = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": album_url, "limit": "10", "csrf": tok(admin, photos_import_page),
+    }, follow_redirects=True)
+    assert "iCloud sync added 4 new private photo drafts" in result.text
+    assert "October 2026 birthdays" in result.text
+    assert "Wedding anniversaries" in result.text
+    assert "First Communion" in result.text
+    assert "Sunday Mass" not in result.text
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    imported = conn.execute("""SELECT source_id,title,caption,photo_date,published
+        FROM anniversary_history_photos WHERE uploaded_by='icloud-sync'
+        ORDER BY source_id""").fetchall()
+    birthday_categories = conn.execute("""SELECT s.name
+        FROM anniversary_history_photos p
+        JOIN anniversary_history_photo_sections ps ON ps.photo_id=p.id
+        JOIN anniversary_history_sections s ON s.id=ps.section_id
+        WHERE p.source_id='birthday-2'""").fetchall()
+    conn.close()
+    assert len(imported) == 4
+    assert all(row[4] == 0 for row in imported)
+    assert [row[0] for row in birthday_categories] == ["Birthdays"]
+    assert next(row for row in imported if row[0] == "birthday-2")[2] == "October 2026 birthdays"
+    assert next(row for row in imported if row[0] == "birthday-1")[3] == "2026-10-04"
+    assert app.test_client().get(photos_page).text.count("October 2026 birthdays") == 0
+
+    duplicate = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": album_url, "limit": "10", "csrf": tok(admin, photos_import_page),
+    }, follow_redirects=True)
+    assert "iCloud sync added 0 new private photo drafts" in duplicate.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT COUNT(*) FROM anniversary_history_photos
+        WHERE uploaded_by='icloud-sync'""").fetchone()[0] == 4
+    conn.close()
 
 
 def test_anniversary_ranked_voting_is_private_until_admin_publishes(app):

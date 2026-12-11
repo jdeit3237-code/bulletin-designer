@@ -3,8 +3,13 @@
 <div class="anniversary-page anniversary-subpage">
   <header class="anniversary-page-title">
     <p class="eyebrow">History gathering area</p>
-    <h1>Historical Photo Gallery</h1>
-    <p>Browse verified photographs and help gather images, dates, names, captions, and source information. Contributions are reviewed before publication.</p>
+    <h1>{{ 'Import & Manage Photos' if manage else 'Historical Photo Gallery' }}</h1>
+    <p>{{ 'Upload photographs, synchronize iCloud, assign categories, and prepare private drafts for publication.' if manage else 'Browse and search verified photographs, dates, captions, and categories.' }}</p>
+    {% if manage %}
+    <p><a class="btn secondary" href="{{ url_for('anniversary_history_photos') }}">View published photos</a></p>
+    {% elif can_contribute_history() %}
+    <p><a class="btn" href="{{ url_for('anniversary_history_photos_import_page') }}">Import or manage photos</a></p>
+    {% endif %}
   </header>
 
   <form method="get" class="history-search">
@@ -14,22 +19,22 @@
     {% if section %}<input type="hidden" name="section" value="{{ section }}">{% endif %}
     {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}
     <button class="btn secondary">Search</button>
-    {% if q %}<a class="btn secondary" href="{{ url_for('anniversary_history_photos', section=section, favorites='1' if favorites_only else None) }}">Clear</a>{% endif %}
+    {% if q %}<a class="btn secondary" href="{{ url_for(request.endpoint, section=section, favorites='1' if favorites_only else None) }}">Clear</a>{% endif %}
   </form>
 
-  <nav class="history-section-nav" aria-label="Photo sections">
-    <a class="btn {{ '' if not section and not favorites_only else 'secondary' }}" href="{{ url_for('anniversary_history_photos', q=q) }}">All photos</a>
+  <nav class="history-section-nav" aria-label="Photo categories">
+    <a class="btn {{ '' if not section and not favorites_only else 'secondary' }}" href="{{ url_for(request.endpoint, q=q) }}">All photos</a>
     {% for item in sections %}
     <a class="btn {{ '' if section == item.id|string else 'secondary' }}"
-      href="{{ url_for('anniversary_history_photos', section=item.id, q=q) }}">{{ item.name }} ({{ item.photo_count }})</a>
+      href="{{ url_for(request.endpoint, section=item.id, q=q) }}">{{ item.name }} ({{ item.photo_count }})</a>
     {% endfor %}
-    <a class="btn {{ '' if section == 'none' else 'secondary' }}" href="{{ url_for('anniversary_history_photos', section='none', q=q) }}">Unorganized</a>
-    {% if can_contribute_history() %}
-    <a class="btn {{ '' if favorites_only else 'secondary' }}" href="{{ url_for('anniversary_history_photos', favorites=1, q=q) }}">★ My favorites</a>
+    <a class="btn {{ '' if section == 'none' else 'secondary' }}" href="{{ url_for(request.endpoint, section='none', q=q) }}">Unorganized</a>
+    {% if can_contribute_history() and not manage %}
+    <a class="btn {{ '' if favorites_only else 'secondary' }}" href="{{ url_for(request.endpoint, favorites=1, q=q) }}">★ My favorites</a>
     {% endif %}
   </nav>
 
-  {% if can_contribute_history() %}
+  {% if manage %}
   <section class="history-contribute" aria-labelledby="photo-contribute-title">
     <h2 id="photo-contribute-title">Contribute photographs</h2>
     <form method="post" action="{{ url_for('anniversary_history_photo_upload') }}" enctype="multipart/form-data">
@@ -39,7 +44,7 @@
         accept="image/jpeg,image/png,image/gif,image/webp,image/tiff" multiple required>
       <p class="small">Choose up to 100 JPG, PNG, GIF, WebP, or TIFF files. They are resized for the website and submitted as private drafts.</p>
       {% if sections %}
-      <label for="new-photo-section">Place in a section (optional)</label>
+      <label for="new-photo-section">Place in a category (optional)</label>
       <select id="new-photo-section" name="section_id">
         <option value="">Unorganized</option>
         {% for item in sections if item.active %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
@@ -55,13 +60,30 @@
   <p class="anniversary-contribution-note"><a href="{{ url_for('login', next=request.path) }}">Sign in</a> with approved Anniversary access to contribute photographs and save favorites.</p>
   {% endif %}
 
-  {% if g.user and g.user.role == 'admin' %}
+  {% if manage and g.user.role == 'admin' %}
   <details class="history-section-manager">
-    <summary>Manage photo sections</summary>
+    <summary>Import new photos from iCloud</summary>
+    <form method="post" action="{{ url_for('anniversary_history_icloud_sync') }}">
+      <input type="hidden" name="csrf" value="{{ csrf() }}">
+      <label for="icloud-album-url">Public iCloud Shared Album link</label>
+      <input id="icloud-album-url" name="album_url" type="url" maxlength="1000"
+        value="{{ icloud_album }}" placeholder="https://www.icloud.com/sharedalbum/#..." required>
+      <label for="icloud-photo-limit">Maximum new photos for this import</label>
+      <input id="icloud-photo-limit" name="limit" type="number" min="1" max="250" value="100">
+      <label>
+        <input name="include_unorganized" type="checkbox" value="1">
+        Also import photos whose captions do not match a category
+      </label>
+      <p class="small">Birthday, anniversary, Communion, and Confirmation captions are categorized automatically. New photos remain private drafts until you review and publish them.</p>
+      <button class="btn">Check iCloud for new photos</button>
+    </form>
+  </details>
+  <details class="history-section-manager">
+    <summary>Manage photo categories</summary>
     <form method="post" action="{{ url_for('anniversary_history_sections') }}">
       <input type="hidden" name="csrf" value="{{ csrf() }}">
       <input type="hidden" name="action" value="add">
-      <label for="new-history-section">New section name</label>
+      <label for="new-history-section">New category name</label>
       <input id="new-history-section" name="name" type="text" maxlength="80" required>
       <button class="btn">Create section</button>
     </form>
@@ -69,7 +91,7 @@
     <form method="post" action="{{ url_for('anniversary_history_sections') }}">
       <input type="hidden" name="csrf" value="{{ csrf() }}">
       <input type="hidden" name="section_id" value="{{ item.id }}">
-      <label for="section-name-{{ item.id }}">Section name</label>
+      <label for="section-name-{{ item.id }}">Category name</label>
       <input id="section-name-{{ item.id }}" name="name" type="text" maxlength="80" value="{{ item.name }}" required>
       <label for="section-description-{{ item.id }}">Description (optional)</label>
       <input id="section-description-{{ item.id }}" name="description" type="text" maxlength="500" value="{{ item.description }}">
@@ -78,7 +100,7 @@
       <label><input name="active" type="checkbox" value="1" {{ 'checked' if item.active }}> Available</label>
       <button class="btn" name="action" value="save">Save</button>
       <button class="btn danger" name="action" value="remove"
-        onclick="return confirm('Remove this section? Its photos will remain unorganized.');">Remove</button>
+        onclick="return confirm('Remove this category? Its photos will remain available in any other selected categories.');">Remove</button>
     </form>
     {% endfor %}
   </details>
@@ -90,12 +112,12 @@
       <img src="{{ url_for('anniversary_history_photo', photo_id=photo.id) }}"
         alt="{{ photo.alt or photo.title or 'Imported historical photo awaiting description' }}" loading="lazy">
       {% if not photo.published %}<p class="history-status">Private draft awaiting review</p>{% endif %}
-      {% if photo.published and not (g.user and g.user.role == 'admin') %}
+      {% if not manage %}
       <figcaption>
         <strong>{{ photo.title }}</strong>
         {% if photo.photo_date %}<time datetime="{{ photo.photo_date }}">{{ long_date(photo.photo_date) }}</time>{% endif %}
         {% if photo.caption %}<span>{{ photo.caption }}</span>{% endif %}
-        {% if photo.section_name %}<small>Section: {{ photo.section_name }}</small>{% endif %}
+        {% if photo.section_names %}<small>Categories: {{ photo.section_names }}</small>{% endif %}
         {% if photo.source %}<small>Source: {{ photo.source }}</small>{% endif %}
       </figcaption>
       {% else %}
@@ -112,11 +134,22 @@
           <input id="photo-date-{{ photo.id }}" name="photo_date" type="date" value="{{ photo.photo_date }}">
           <label for="photo-source-{{ photo.id }}">Source or credit (optional)</label>
           <input id="photo-source-{{ photo.id }}" name="source" type="text" maxlength="500" value="{{ photo.source }}">
-          <label for="photo-section-{{ photo.id }}">Section</label>
-          <select id="photo-section-{{ photo.id }}" name="section_id">
-            <option value="">Unorganized</option>
-            {% for item in sections if item.active %}<option value="{{ item.id }}" {{ 'selected' if item.id == photo.section_id }}>{{ item.name }}</option>{% endfor %}
-          </select>
+          <fieldset class="history-photo-categories">
+            <legend>Categories</legend>
+            {% set selected_categories = (photo.section_ids or '').split(',') %}
+            {% for item in sections if item.active %}
+            <label>
+              <input name="section_ids" type="checkbox" value="{{ item.id }}"
+                {{ 'checked' if item.id|string in selected_categories }}>
+              {{ item.name }}
+            </label>
+            {% endfor %}
+            {% if g.user.role == 'admin' %}
+            <label for="photo-new-category-{{ photo.id }}">Add another category</label>
+            <input id="photo-new-category-{{ photo.id }}" name="new_category" type="text"
+              maxlength="80" placeholder="Enter a new category name">
+            {% endif %}
+          </fieldset>
           {% if g.user.role == 'admin' %}
           <label for="photo-position-{{ photo.id }}">Display order</label>
           <input id="photo-position-{{ photo.id }}" name="position" type="number" value="{{ photo.position }}">
@@ -133,7 +166,7 @@
         {% endif %}
       </figcaption>
       {% endif %}
-      {% if photo.published and can_contribute_history() %}
+      {% if not manage and photo.published and can_contribute_history() %}
       <form class="history-favorite" method="post" action="{{ url_for('anniversary_history_photo_favorite', photo_id=photo.id) }}">
         <input type="hidden" name="csrf" value="{{ csrf() }}">
         <input type="hidden" name="back" value="{{ request.full_path }}">

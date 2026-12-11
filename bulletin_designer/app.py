@@ -22,9 +22,11 @@ import uuid
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from functools import wraps
+from urllib.error import HTTPError
 
 from flask import (Flask, abort, flash, g, jsonify, make_response, redirect, render_template, request,
                    send_file, send_from_directory, session, url_for)
+from werkzeug.datastructures import FileStorage
 from werkzeug.security import check_password_hash
 from werkzeug.security import generate_password_hash as _gen
 
@@ -62,7 +64,9 @@ ROLE_HELP = {
 }
 PUBLIC_PAGES = {"anniversary", "anniversary_rsvp_page", "anniversary_rsvp",
                 "anniversary_graphics", "anniversary_history", "anniversary_history_stories",
-                "anniversary_history_photos", "anniversary_history_photo",
+                "anniversary_history_stories_import_page",
+                "anniversary_history_photos", "anniversary_history_photos_import_page",
+                "anniversary_history_photo",
                 "anniversary_history_photo_upload", "anniversary_history_photo_save",
                 "anniversary_history_photo_delete", "anniversary_history_photo_favorite",
                 "anniversary_history_sections", "anniversary_history_story_add",
@@ -719,10 +723,14 @@ def create_app(config=None):
             filename TEXT UNIQUE NOT NULL, title TEXT DEFAULT '', alt TEXT DEFAULT '',
             caption TEXT DEFAULT '', photo_date TEXT DEFAULT '', source TEXT DEFAULT '',
             section_id INTEGER, published INTEGER DEFAULT 0, position INTEGER DEFAULT 0,
-            uploaded_by TEXT DEFAULT '', created TEXT NOT NULL);
+            uploaded_by TEXT DEFAULT '', created TEXT NOT NULL,
+            source_id TEXT DEFAULT '', source_album TEXT DEFAULT '', source_batch TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS anniversary_history_sections(id INTEGER PRIMARY KEY,
             name TEXT UNIQUE NOT NULL, description TEXT DEFAULT '',
             active INTEGER DEFAULT 1, position INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS anniversary_history_photo_sections(
+            photo_id INTEGER NOT NULL, section_id INTEGER NOT NULL,
+            PRIMARY KEY(photo_id, section_id));
         CREATE TABLE IF NOT EXISTS anniversary_history_favorites(
             user_id INTEGER NOT NULL, photo_id INTEGER NOT NULL,
             PRIMARY KEY(user_id, photo_id));
@@ -756,8 +764,23 @@ def create_app(config=None):
             conn.execute("ALTER TABLE anniversary_volunteer_slots ADD COLUMN volunteer_hours REAL NOT NULL DEFAULT 0")
         if "section_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_history_photos)")}:
             conn.execute("ALTER TABLE anniversary_history_photos ADD COLUMN section_id INTEGER")
+        photo_columns = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_history_photos)")}
+        for column in ("source_id", "source_album", "source_batch"):
+            if column not in photo_columns:
+                conn.execute(f"""ALTER TABLE anniversary_history_photos
+                    ADD COLUMN {column} TEXT DEFAULT ''""")
         conn.execute("""CREATE INDEX IF NOT EXISTS anniversary_history_photos_section
             ON anniversary_history_photos(section_id, published, position)""")
+        conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS anniversary_history_photos_source
+            ON anniversary_history_photos(source_id) WHERE source_id<>''""")
+        conn.execute("""CREATE INDEX IF NOT EXISTS anniversary_history_photo_sections_section
+            ON anniversary_history_photo_sections(section_id, photo_id)""")
+        for position, name in enumerate(("Birthdays", "Anniversaries", "Communion", "Confirmation")):
+            conn.execute("""INSERT OR IGNORE INTO anniversary_history_sections
+                (name,description,active,position) VALUES(?,?,1,?)""",
+                         (name, f"Photos related to {name.lower()}.", position))
+        conn.execute("""INSERT OR IGNORE INTO anniversary_history_photo_sections(photo_id,section_id)
+            SELECT id,section_id FROM anniversary_history_photos WHERE section_id IS NOT NULL""")
         story_columns = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_history_stories)")}
         if "document_filename" not in story_columns:
             conn.execute("ALTER TABLE anniversary_history_stories ADD COLUMN document_filename TEXT DEFAULT ''")
@@ -2471,22 +2494,32 @@ def create_app(config=None):
 
     @app.route("/65th-anniversary/history/stories")
     def anniversary_history_stories():
+        return anniversary_history_stories_page(False)
+
+    @app.route("/65th-anniversary/history/stories/import")
+    @need_history_contributor
+    def anniversary_history_stories_import_page():
+        return anniversary_history_stories_page(True)
+
+    def anniversary_history_stories_page(manage):
         conn = db()
         q = request.args.get("q", "").strip()[:200]
         where = ["published=1"]
         args = []
-        if g.user and g.user["role"] == "admin":
-            where = ["1=1"]
-        elif can_contribute_history():
-            where = ["(published=1 OR uploaded_by=?)"]
-            args.append(g.user["username"])
+        if manage:
+            if g.user["role"] == "admin":
+                where = ["1=1"]
+            else:
+                where = ["(published=1 OR uploaded_by=?)"]
+                args.append(g.user["username"])
         if q:
             where.append("(title LIKE ? OR body LIKE ? OR source LIKE ?)")
             args.extend([f"%{q}%"] * 3)
         stories = conn.execute("""SELECT * FROM anniversary_history_stories
             WHERE """ + " AND ".join(where) + """
             ORDER BY published DESC, position, story_date, id""", args).fetchall()
-        return render_template("anniversary_history_stories.html", stories=stories, q=q)
+        return render_template("anniversary_history_stories.html", stories=stories, q=q,
+                               manage=manage)
 
     @app.route("/65th-anniversary/history/stories/<int:story_id>/document")
     def anniversary_history_story_document(story_id):
@@ -2522,6 +2555,14 @@ def create_app(config=None):
 
     @app.route("/65th-anniversary/history/photos")
     def anniversary_history_photos():
+        return anniversary_history_photos_page(False)
+
+    @app.route("/65th-anniversary/history/photos/import")
+    @need_history_contributor
+    def anniversary_history_photos_import_page():
+        return anniversary_history_photos_page(True)
+
+    def anniversary_history_photos_page(manage):
         conn = db()
         q = request.args.get("q", "").strip()[:200]
         section = request.args.get("section", "").strip()
@@ -2529,19 +2570,22 @@ def create_app(config=None):
         uid = g.user["id"] if g.user else -1
         where = ["p.published=1"]
         args = []
-        if g.user and g.user["role"] == "admin":
-            where = ["1=1"]
-        elif can_contribute_history():
-            where = ["(p.published=1 OR p.uploaded_by=?)"]
-            args.append(g.user["username"])
+        if manage:
+            if g.user["role"] == "admin":
+                where = ["1=1"]
+            else:
+                where = ["(p.published=1 OR p.uploaded_by=?)"]
+                args.append(g.user["username"])
         if q:
             where.append("(p.title LIKE ? OR p.alt LIKE ? OR p.caption LIKE ? OR p.source LIKE ?)")
             args.extend([f"%{q}%"] * 4)
         if section.isdigit():
-            where.append("p.section_id=?")
+            where.append("""EXISTS(SELECT 1 FROM anniversary_history_photo_sections ps
+                WHERE ps.photo_id=p.id AND ps.section_id=?)""")
             args.append(int(section))
         elif section == "none":
-            where.append("p.section_id IS NULL")
+            where.append("""NOT EXISTS(SELECT 1 FROM anniversary_history_photo_sections ps
+                WHERE ps.photo_id=p.id)""")
         if favorites_only:
             if not g.user:
                 where.append("0=1")
@@ -2549,21 +2593,31 @@ def create_app(config=None):
                 where.append("""EXISTS(SELECT 1 FROM anniversary_history_favorites f
                     WHERE f.user_id=? AND f.photo_id=p.id)""")
                 args.append(uid)
-        photos = conn.execute("""SELECT p.*, s.name AS section_name,
+        photos = conn.execute("""SELECT p.*,
+            (SELECT GROUP_CONCAT(s.name, ', ')
+             FROM anniversary_history_photo_sections ps
+             JOIN anniversary_history_sections s ON s.id=ps.section_id
+             WHERE ps.photo_id=p.id) AS section_names,
+            (SELECT GROUP_CONCAT(ps.section_id)
+             FROM anniversary_history_photo_sections ps
+             WHERE ps.photo_id=p.id) AS section_ids,
             EXISTS(SELECT 1 FROM anniversary_history_favorites f
                 WHERE f.user_id=? AND f.photo_id=p.id) AS favorite
             FROM anniversary_history_photos p
-            LEFT JOIN anniversary_history_sections s ON s.id=p.section_id
             WHERE """ + " AND ".join(where) + """
             ORDER BY p.published DESC, p.position, p.photo_date, p.id""", [uid] + args).fetchall()
         sections = conn.execute("""SELECT s.*,
-            (SELECT COUNT(*) FROM anniversary_history_photos p
-             WHERE p.section_id=s.id AND p.published=1) AS photo_count
+            (SELECT COUNT(*) FROM anniversary_history_photo_sections ps
+             JOIN anniversary_history_photos p ON p.id=ps.photo_id
+             WHERE ps.section_id=s.id AND p.published=1) AS photo_count
             FROM anniversary_history_sections s
             WHERE s.active=1 OR ?=1 ORDER BY s.position, s.name, s.id""",
                                 (1 if g.user and g.user["role"] == "admin" else 0,)).fetchall()
         return render_template("anniversary_history_photos.html", photos=photos, sections=sections,
-                               q=q, section=section, favorites_only=favorites_only)
+                               q=q, section=section, favorites_only=favorites_only,
+                               manage=manage,
+                               icloud_album=(conn.execute("""SELECT v FROM meta
+                                   WHERE k='anniversary_icloud_album'""").fetchone() or {"v": ""})["v"])
 
     @app.route("/65th-anniversary/history/photos/<int:photo_id>")
     def anniversary_history_photo(photo_id):
@@ -2600,6 +2654,10 @@ def create_app(config=None):
                 VALUES(?,?,?,?,0,?,?,?)""",
                          (filename, title[:160], source, section_id, position, g.user["username"],
                           datetime.utcnow().isoformat(timespec="seconds")))
+            photo_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            if section_id:
+                conn.execute("""INSERT INTO anniversary_history_photo_sections(photo_id,section_id)
+                    VALUES(?,?)""", (photo_id, section_id))
             position += 1
             added += 1
         conn.commit()
@@ -2610,7 +2668,36 @@ def create_app(config=None):
             flash("No photos were added. Use JPG, PNG, GIF, WebP, or TIFF images.", "error")
         if skipped:
             flash("Skipped files that could not be read as images: " + ", ".join(skipped[:10]), "error")
-        return redirect(url_for("anniversary_history_photos"))
+        return redirect(url_for("anniversary_history_photos_import_page"))
+
+    @app.route("/65th-anniversary/history/photos/icloud-sync", methods=["POST"])
+    @need("admin")
+    def anniversary_history_icloud_sync():
+        album_url = request.form.get("album_url", "").strip()[:1000]
+        try:
+            limit = max(1, min(250, int(request.form.get("limit", 100))))
+        except ValueError:
+            limit = 100
+        if not icloud_album_token(album_url):
+            flash("Enter a valid public iCloud Shared Album link.", "error")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        conn = db()
+        conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_album',?)
+            ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (album_url,))
+        conn.commit()
+        try:
+            result = sync_icloud_history_photos(
+                album_url, limit=limit,
+                include_unorganized=bool(request.form.get("include_unorganized")))
+        except (OSError, ValueError, HTTPError) as exc:
+            app.logger.exception("iCloud Shared Album sync failed")
+            flash(f"The iCloud album could not be synchronized: {exc}", "error")
+        else:
+            flash(f"iCloud sync added {result['added']} new private photo "
+                  f"draft{'s' if result['added'] != 1 else ''}; "
+                  f"{result['existing']} were already imported and "
+                  f"{result['unmatched']} did not match a selected category.", "ok")
+        return redirect(url_for("anniversary_history_photos_import_page"))
 
     @app.route("/65th-anniversary/history/photos/<int:photo_id>/save", methods=["POST"])
     @need_history_contributor
@@ -2630,11 +2717,26 @@ def create_app(config=None):
                 photo_date = date.fromisoformat(photo_date).isoformat()
             except ValueError:
                 flash("Enter a valid photo date.", "error")
-                return redirect(url_for("anniversary_history_photos"))
-        raw_section = request.form.get("section_id", "")
-        section_id = int(raw_section) if raw_section.isdigit() and conn.execute(
-            "SELECT 1 FROM anniversary_history_sections WHERE id=? AND active=1",
-            (int(raw_section),)).fetchone() else None
+                return redirect(url_for("anniversary_history_photos_import_page"))
+        section_ids = []
+        for raw_section in request.form.getlist("section_ids"):
+            if raw_section.isdigit() and conn.execute(
+                    "SELECT 1 FROM anniversary_history_sections WHERE id=? AND active=1",
+                    (int(raw_section),)).fetchone():
+                section_ids.append(int(raw_section))
+        new_category = " ".join(request.form.get("new_category", "").split())[:80]
+        if is_admin and new_category:
+            position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+                FROM anniversary_history_sections""").fetchone()[0]
+            conn.execute("""INSERT OR IGNORE INTO anniversary_history_sections
+                (name,description,active,position) VALUES(?,'',1,?)""",
+                         (new_category, position))
+            new_row = conn.execute("""SELECT id FROM anniversary_history_sections
+                WHERE name=?""", (new_category,)).fetchone()
+            if new_row:
+                section_ids.append(new_row["id"])
+        section_ids = list(dict.fromkeys(section_ids))
+        section_id = section_ids[0] if section_ids else None
         published = 1 if is_admin and request.form.get("published") else 0
         if published and (not title or not alt):
             flash("Published photos need a title and alternative text.", "error")
@@ -2648,9 +2750,13 @@ def create_app(config=None):
                     published=?,position=? WHERE id=?""",
                          (title, alt, caption, photo_date, source, section_id,
                           published, position, photo_id))
+            conn.execute("DELETE FROM anniversary_history_photo_sections WHERE photo_id=?",
+                         (photo_id,))
+            conn.executemany("""INSERT INTO anniversary_history_photo_sections(photo_id,section_id)
+                VALUES(?,?)""", ((photo_id, item) for item in section_ids))
             conn.commit()
             flash("Historical photo saved.", "ok")
-        return redirect(url_for("anniversary_history_photos"))
+        return redirect(url_for("anniversary_history_photos_import_page"))
 
     @app.route("/65th-anniversary/history/photos/<int:photo_id>/delete", methods=["POST"])
     @need("admin")
@@ -2664,12 +2770,13 @@ def create_app(config=None):
             pass
         except OSError:
             flash("The photo file could not be removed from storage. Please try again.", "error")
-            return redirect(url_for("anniversary_history_photos"))
+            return redirect(url_for("anniversary_history_photos_import_page"))
         conn.execute("DELETE FROM anniversary_history_favorites WHERE photo_id=?", (photo_id,))
+        conn.execute("DELETE FROM anniversary_history_photo_sections WHERE photo_id=?", (photo_id,))
         conn.execute("DELETE FROM anniversary_history_photos WHERE id=?", (photo_id,))
         conn.commit()
         flash("Historical photo deleted.", "ok")
-        return redirect(url_for("anniversary_history_photos"))
+        return redirect(url_for("anniversary_history_photos_import_page"))
 
     @app.route("/65th-anniversary/history/photos/<int:photo_id>/favorite", methods=["POST"])
     @need_history_contributor
@@ -2711,6 +2818,8 @@ def create_app(config=None):
             section_row = conn.execute("SELECT * FROM anniversary_history_sections WHERE id=?",
                                        (section_id,)).fetchone() or abort(404)
             if action == "remove":
+                conn.execute("""DELETE FROM anniversary_history_photo_sections
+                    WHERE section_id=?""", (section_id,))
                 conn.execute("UPDATE anniversary_history_photos SET section_id=NULL WHERE section_id=?",
                              (section_id,))
                 conn.execute("DELETE FROM anniversary_history_sections WHERE id=?", (section_id,))
@@ -2732,7 +2841,7 @@ def create_app(config=None):
         else:
             abort(400)
         conn.commit()
-        return redirect(url_for("anniversary_history_photos"))
+        return redirect(url_for("anniversary_history_photos_import_page"))
 
     @app.route("/65th-anniversary/history/stories/add", methods=["POST"])
     @need_history_contributor
@@ -2746,7 +2855,7 @@ def create_app(config=None):
                 story_date = date.fromisoformat(story_date).isoformat()
             except ValueError:
                 flash("Enter a valid story date.", "error")
-                return redirect(url_for("anniversary_history_stories"))
+                return redirect(url_for("anniversary_history_stories_import_page"))
         if not title or not body:
             flash("Enter a story title and story text.", "error")
         else:
@@ -2760,7 +2869,7 @@ def create_app(config=None):
                           datetime.utcnow().isoformat(timespec="seconds")))
             conn.commit()
             flash("Your story was submitted as a private draft for review.", "ok")
-        return redirect(url_for("anniversary_history_stories"))
+        return redirect(url_for("anniversary_history_stories_import_page"))
 
     @app.route("/65th-anniversary/history/stories/import", methods=["POST"])
     @need_history_contributor
@@ -2802,7 +2911,7 @@ def create_app(config=None):
                     raise
                 flash("The original document and searchable text were imported as a private draft "
                       "for review.", "ok")
-        return redirect(url_for("anniversary_history_stories"))
+        return redirect(url_for("anniversary_history_stories_import_page"))
 
     @app.route("/65th-anniversary/history/stories/<int:story_id>/save", methods=["POST"])
     @need_history_contributor
@@ -2820,7 +2929,7 @@ def create_app(config=None):
                 story_date = date.fromisoformat(story_date).isoformat()
             except ValueError:
                 flash("Enter a valid story date.", "error")
-                return redirect(url_for("anniversary_history_stories"))
+                return redirect(url_for("anniversary_history_stories_import_page"))
         if not title or not body:
             flash("Each story needs a title and story text.", "error")
         else:
@@ -2834,7 +2943,7 @@ def create_app(config=None):
                           1 if is_admin and request.form.get("published") else 0, position, story_id))
             conn.commit()
             flash("Historical story saved.", "ok")
-        return redirect(url_for("anniversary_history_stories"))
+        return redirect(url_for("anniversary_history_stories_import_page"))
 
     @app.route("/65th-anniversary/history/stories/<int:story_id>/delete", methods=["POST"])
     @need("admin")
@@ -2853,11 +2962,11 @@ def create_app(config=None):
                 except OSError:
                     flash("The original document files could not be removed from storage. Please "
                           "try again.", "error")
-                    return redirect(url_for("anniversary_history_stories"))
+                    return redirect(url_for("anniversary_history_stories_import_page"))
         conn.execute("DELETE FROM anniversary_history_stories WHERE id=?", (story_id,))
         conn.commit()
         flash("Historical story deleted.", "ok")
-        return redirect(url_for("anniversary_history_stories"))
+        return redirect(url_for("anniversary_history_stories_import_page"))
 
     @app.route("/65th-anniversary/teams")
     def anniversary_teams():
@@ -6693,6 +6802,187 @@ def create_app(config=None):
             return name, title or "Historical photo"
         except (OSError, ValueError, Image.DecompressionBombError):
             return None
+
+    def icloud_album_token(album_url):
+        value = (album_url or "").strip()
+        match = re.fullmatch(r"https://www\.icloud\.com/sharedalbum/#([A-Za-z0-9_-]+)", value)
+        return match.group(1) if match else ""
+
+    def icloud_partition(token):
+        alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        encoded = token[1:2] if token.startswith("A") else token[1:3]
+        if not encoded or any(character not in alphabet for character in encoded):
+            raise ValueError("The iCloud album token is invalid.")
+        value = 0
+        for character in encoded:
+            value = value * 62 + alphabet.index(character)
+        return value
+
+    def icloud_request_json(url, payload, timeout=180):
+        request_data = urllib.request.Request(
+            url, data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request_data, timeout=timeout) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            if exc.code != 330:
+                raise
+            redirect_data = json.loads(exc.read().decode("utf-8"))
+            host = redirect_data.get("X-Apple-MMe-Host")
+            if not host:
+                raise
+            redirected = urlsplit(url)
+            redirected_url = f"{redirected.scheme}://{host}{redirected.path}"
+            return icloud_request_json(redirected_url, payload, timeout)
+
+    def icloud_photo_categories(caption):
+        text = (caption or "").casefold()
+        categories = []
+        if re.search(r"\bbirthdays?\b", text):
+            categories.append("Birthdays")
+        if re.search(r"\banniversar(?:y|ies)\b", text):
+            categories.append("Anniversaries")
+        if re.search(r"\bcommunion\b", text):
+            categories.append("Communion")
+        if re.search(r"\bconfirmation\b", text):
+            categories.append("Confirmation")
+        return categories
+
+    def sync_icloud_history_photos(album_url, limit=100, include_unorganized=False):
+        token = icloud_album_token(album_url)
+        if not token:
+            raise ValueError("The iCloud Shared Album link is invalid.")
+        partition = icloud_partition(token)
+        base_url = f"https://p{partition:02d}-sharedstreams.icloud.com/{token}/sharedstreams"
+        feed = icloud_request_json(base_url + "/webstream", {})
+        photos = feed.get("photos") or []
+        batch_captions = {}
+        for photo in photos:
+            if photo.get("caption"):
+                batch_captions[photo.get("batchGuid", "")] = photo["caption"].strip()
+        conn = db()
+        section_rows = conn.execute("""SELECT id,name FROM anniversary_history_sections
+            WHERE active=1""").fetchall()
+        section_ids = {row["name"]: row["id"] for row in section_rows}
+        existing_ids = {row["source_id"] for row in conn.execute(
+            """SELECT source_id FROM anniversary_history_photos WHERE source_id<>''""")}
+        candidates = []
+        existing = 0
+        unmatched = 0
+        ordered = sorted(photos, key=lambda item: (
+            item.get("batchDateCreated", ""), item.get("dateCreated", ""),
+            item.get("photoGuid", "")), reverse=True)
+        for photo in ordered:
+            source_id = photo.get("photoGuid", "")
+            if not source_id or source_id in existing_ids:
+                existing += bool(source_id)
+                continue
+            caption = (photo.get("caption") or
+                       batch_captions.get(photo.get("batchGuid", ""), "")).strip()
+            categories = icloud_photo_categories(caption)
+            if not categories and not include_unorganized:
+                unmatched += 1
+                continue
+            derivatives = photo.get("derivatives") or {}
+            choices = []
+            for derivative in derivatives.values():
+                try:
+                    width = int(derivative.get("width", 0))
+                    height = int(derivative.get("height", 0))
+                except (TypeError, ValueError):
+                    continue
+                if derivative.get("checksum"):
+                    choices.append((width * height, derivative))
+            if not choices:
+                continue
+            derivative = max(choices, key=lambda item: item[0])[1]
+            candidates.append((photo, caption, categories, derivative))
+            if len(candidates) >= limit:
+                break
+        if not candidates:
+            return {"added": 0, "existing": existing, "unmatched": unmatched}
+        guid_items = [item[0]["photoGuid"] for item in candidates]
+        asset_items = {}
+        locations = {}
+        for offset in range(0, len(guid_items), 25):
+            asset_data = icloud_request_json(
+                base_url + "/webasseturls",
+                {"photoGuids": guid_items[offset:offset + 25]}, timeout=60)
+            asset_items.update(asset_data.get("items") or {})
+            locations.update(asset_data.get("locations") or {})
+        position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+            FROM anniversary_history_photos""").fetchone()[0]
+        added = 0
+        for photo, caption, categories, derivative in candidates:
+            asset = asset_items.get(derivative["checksum"])
+            if not asset:
+                continue
+            location = asset.get("url_location", "")
+            location_info = locations.get(location) or {}
+            scheme = location_info.get("scheme", "https")
+            download_url = f"{scheme}://{location}{asset.get('url_path', '')}"
+            try:
+                with urllib.request.urlopen(download_url, timeout=60) as response:
+                    raw = response.read(25 * 1024 * 1024 + 1)
+                if len(raw) > 25 * 1024 * 1024:
+                    continue
+                original_name = os.path.basename(urlsplit(download_url).path) or "icloud-photo.jpg"
+                saved = save_anniversary_history_photo(
+                    FileStorage(stream=io.BytesIO(raw), filename=original_name))
+            except (OSError, ValueError, HTTPError):
+                app.logger.exception("Could not import iCloud photo %s", photo.get("photoGuid"))
+                continue
+            if not saved:
+                continue
+            filename, fallback_title = saved
+            date_created = photo.get("dateCreated", "")
+            try:
+                photo_date = datetime.fromisoformat(
+                    date_created.replace("Z", "+00:00")).date().isoformat()
+            except (TypeError, ValueError):
+                photo_date = ""
+            title = caption[:160] or fallback_title[:160]
+            source = "iCloud Shared Album"
+            contributor = photo.get("contributorFullName", "").strip()
+            if contributor:
+                source += f" — {contributor}"
+            category_ids = [section_ids[name] for name in categories if name in section_ids]
+            primary_section = category_ids[0] if category_ids else None
+            try:
+                cursor = conn.execute("""INSERT INTO anniversary_history_photos
+                    (filename,title,caption,photo_date,source,section_id,published,position,
+                     uploaded_by,created,source_id,source_album,source_batch)
+                    VALUES(?,?,?,?,?,?,0,?,'icloud-sync',?,?,?,?)""",
+                                      (filename, title, caption, photo_date, source,
+                                       primary_section, position,
+                                       datetime.utcnow().isoformat(timespec="seconds"),
+                                       photo["photoGuid"], album_url,
+                                       photo.get("batchGuid", "")))
+            except sqlite3.IntegrityError:
+                try:
+                    os.remove(os.path.join(app.config["UPLOAD_DIR"], filename))
+                except OSError:
+                    pass
+                existing += 1
+                continue
+            conn.executemany("""INSERT OR IGNORE INTO anniversary_history_photo_sections
+                (photo_id,section_id) VALUES(?,?)""",
+                             ((cursor.lastrowid, category_id) for category_id in category_ids))
+            position += 1
+            added += 1
+        conn.commit()
+        return {"added": added, "existing": existing, "unmatched": unmatched}
+
+    @app.cli.command("sync-icloud-history")
+    def sync_icloud_history_command():
+        """Import new categorized photos from the saved iCloud Shared Album."""
+        row = db().execute("""SELECT v FROM meta
+            WHERE k='anniversary_icloud_album'""").fetchone()
+        if not row or not row["v"]:
+            raise SystemExit("No iCloud Shared Album is configured.")
+        result = sync_icloud_history_photos(row["v"], limit=25)
+        print(json.dumps(result, sort_keys=True))
 
     def anniversary_story_document(f):
         ext = f.filename.rsplit(".", 1)[-1].lower() if f and f.filename and "." in f.filename else ""
