@@ -54,6 +54,8 @@ the on-page button. Then add a daily PythonAnywhere scheduled task:
 
 ```bash
 cd /home/YOURUSERNAME/bulletin-designer && \
+BULLETIN_DB=/home/YOURUSERNAME/bulletin_data/bulletin.db \
+BULLETIN_UPLOADS=/home/YOURUSERNAME/bulletin_data/uploads \
 /home/YOURUSERNAME/.virtualenvs/bulletin/bin/flask --app bulletin_designer.app sync-icloud-history
 ```
 
