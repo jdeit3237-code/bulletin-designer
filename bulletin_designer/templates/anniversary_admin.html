@@ -371,7 +371,7 @@
     <input type="hidden" name="action" value="import_parishioners">
     <label for="parishioner-csv">CSV file</label>
     <input id="parishioner-csv" name="parishioner_csv" type="file" accept=".csv,text/csv" required>
-    <p class="small">Use columns: <code>household_name,email,phone,household_size,notes</code>. Each row needs a household name, an email or phone, and a household size from 1 to 50.</p>
+    <p class="small">Upload either report: the <strong>Member List</strong> groups individual people by <code>Family DUID</code>; the <strong>Family List</strong> safely enriches those households by the same ID and adds inactive family-only records without mixing names. Upload the Member List first, then the Family List. The simpler <code>household_name,email,phone,household_size,notes</code> format remains supported.</p>
     <label><input name="replace" type="checkbox" value="1"> Deactivate households missing from this upload (use for a complete replacement list)</label>
     <p><button class="btn">Import parishioner list</button></p>
   </form>
@@ -390,6 +390,7 @@
     <input id="household-phone-{{ parishioner.id }}" name="phone" type="tel" maxlength="30" value="{{ parishioner.phone }}">
     <label for="household-size-{{ parishioner.id }}">Registered family members</label>
     <input id="household-size-{{ parishioner.id }}" name="household_size" type="number" min="1" max="50" value="{{ parishioner.household_size }}" required>
+    <p class="small">Imported status: {{ parishioner.family_group or 'Not specified' }}; {{ 'registered' if parishioner.registered else 'not registered' }}.</p>
     <label for="household-notes-{{ parishioner.id }}">Private notes</label>
     <textarea id="household-notes-{{ parishioner.id }}" name="notes" maxlength="1000" rows="2">{{ parishioner.notes }}</textarea>
     <label><input name="active" type="checkbox" value="1" {{ 'checked' if parishioner.active }}> Active parish household</label>
@@ -419,8 +420,8 @@
     <textarea id="summary-{{ event.id }}" name="summary" maxlength="2000" rows="4">{{ event.summary }}</textarea>
     <label for="phase-{{ event.id }}">RSVP access phase</label>
     <select id="phase-{{ event.id }}" name="rsvp_phase">
-      <option value="registered" {{ 'selected' if event.rsvp_phase == 'registered' }}>1. Registered active household members only</option>
-      <option value="registered_guests" {{ 'selected' if event.rsvp_phase == 'registered_guests' }}>2. Registered households plus extended family and friends</option>
+      <option value="registered" {{ 'selected' if event.rsvp_phase == 'registered' }}>1. Active registered family members only</option>
+      <option value="registered_guests" {{ 'selected' if event.rsvp_phase == 'registered_guests' }}>2. Registered family members (active or inactive) plus guests</option>
       <option value="public" {{ 'selected' if event.rsvp_phase == 'public' }}>3. Open to everyone, including non-active parishioners</option>
     </select>
     <label><input name="rsvp_open" type="checkbox" value="1" {{ 'checked' if event.rsvp_open }}> Accept RSVPs</label>
@@ -443,8 +444,8 @@
     <textarea id="new-summary" name="summary" maxlength="2000" rows="4"></textarea>
     <label for="new-phase">RSVP access phase</label>
     <select id="new-phase" name="rsvp_phase">
-      <option value="registered">1. Registered active household members only</option>
-      <option value="registered_guests">2. Registered households plus extended family and friends</option>
+      <option value="registered">1. Active registered family members only</option>
+      <option value="registered_guests">2. Registered family members (active or inactive) plus guests</option>
       <option value="public" selected>3. Open to everyone, including non-active parishioners</option>
     </select>
     <label><input name="rsvp_open" type="checkbox" value="1" checked> Accept RSVPs</label>
@@ -461,7 +462,7 @@
   {% for rsvp in rsvps %}
     <tr>
       <td>{{ long_date(rsvp.event_date) }}{% if rsvp.event_title %}<br>{{ rsvp.event_title }}{% endif %}</td>
-      <td>{{ rsvp.name }}</td>
+      <td>{{ rsvp.name }}{% if rsvp.family_attendees %}<br><span class="small"><strong>Attending:</strong> {{ rsvp.family_attendees }}</span>{% endif %}</td>
       <td>{{ rsvp.contact }}</td>
       <td>{{ rsvp.party_count }}</td>
       <td>{{ rsvp.notes or '—' }}</td>

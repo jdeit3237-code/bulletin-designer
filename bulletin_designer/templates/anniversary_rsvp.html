@@ -14,29 +14,73 @@
         <h2 id="event-title-{{ event.id }}">{{ event.title or '65th Anniversary event' }}</h2>
         <p>{{ event.summary or 'Additional details will be shared as plans are confirmed.' }}</p>
         {% if event.rsvp_phase == 'registered' %}
-        <p><strong>Priority phase:</strong> registered active parish households only.</p>
+        <p><strong>Priority phase:</strong> active registered parish family members only.</p>
         {% elif event.rsvp_phase == 'registered_guests' %}
-        <p><strong>Priority phase:</strong> registered active parish households and their guests.</p>
+        <p><strong>Second phase:</strong> registered family members, including inactive members, plus extended family and friends.</p>
         {% else %}
         <p><strong>Registration is open to everyone.</strong></p>
         {% endif %}
       </div>
       {% if event.rsvp_open %}
+      {% set family = family_by_event.get(event.id) %}
+      {% if event.rsvp_phase != 'public' and not family %}
+      <form method="post" action="{{ url_for('anniversary_family_lookup', event_id=event.id) }}" class="anniversary-rsvp-form">
+        <input type="hidden" name="csrf" value="{{ csrf() }}">
+        <h3>Find your parish family</h3>
+        <p>One family member should enter an email address or phone number from the parish list. The next step will show the family—no separate registration is needed for each person.</p>
+        <label for="lookup-email-{{ event.id }}">Registered email address</label>
+        <input id="lookup-email-{{ event.id }}" name="email" type="email" maxlength="200" autocomplete="email">
+        <label for="lookup-phone-{{ event.id }}">Registered phone number</label>
+        <input id="lookup-phone-{{ event.id }}" name="phone" type="tel" maxlength="30" autocomplete="tel">
+        <p><button class="btn">Find my family</button></p>
+      </form>
+      {% else %}
       <form method="post" action="{{ url_for('anniversary_rsvp', event_id=event.id) }}" class="anniversary-rsvp-form">
         <input type="hidden" name="csrf" value="{{ csrf() }}">
-        <label for="name-{{ event.id }}">Name</label>
+        <label for="name-{{ event.id }}">RSVP contact name</label>
         <input id="name-{{ event.id }}" name="name" type="text" maxlength="120" autocomplete="name" required>
+        {% if family %}
+        <input name="email" type="hidden" value="{{ family.household.email }}">
+        <input name="phone" type="hidden" value="{{ family.household.phone }}">
+        {% if family.members %}
+        <fieldset class="anniversary-family-members">
+          <legend>{{ family.household.household_name }}: who will attend?</legend>
+          <p>Check every eligible registered family member attending this event.
+            {% if event.rsvp_phase == 'registered' %}Inactive members will become available in the next phase.{% endif %}</p>
+          {% for member in family.members %}
+          {% set unavailable = not member.registered or (event.rsvp_phase == 'registered' and not member.active) %}
+          <label class="{{ 'unavailable' if unavailable }}">
+            <input name="family_members" type="checkbox" value="{{ member.id }}"
+              {{ 'disabled' if unavailable }}>
+            {{ member.first_name }} {{ member.last_name }}
+            {% if member.member_type %}— {{ member.member_type }}{% endif %}
+            {% if member.active %}<strong>(Active)</strong>{% else %}(Inactive){% endif %}
+            {% if not member.registered %}(Not registered){% endif %}
+          </label>
+          {% endfor %}
+        </fieldset>
+        {% else %}
+        <p>This parish family record does not list individual members. One family member can submit a single RSVP for the household.</p>
+        <label for="family-count-{{ event.id }}">Registered family members attending</label>
+        <input id="family-count-{{ event.id }}" name="family_count" type="number" min="1" max="50" step="1" value="1" required>
+        {% endif %}
+        {% if event.rsvp_phase == 'registered_guests' %}
+        <label for="guests-{{ event.id }}">Extended family and friends attending</label>
+        <input id="guests-{{ event.id }}" name="guest_count" type="number" min="0" max="999" step="1" value="0" required>
+        {% endif %}
+        {% else %}
         <label for="email-{{ event.id }}">Registered email address</label>
         <input id="email-{{ event.id }}" name="email" type="email" maxlength="200" autocomplete="email">
         <label for="phone-{{ event.id }}">Registered phone number</label>
         <input id="phone-{{ event.id }}" name="phone" type="tel" maxlength="30" autocomplete="tel">
-        <p class="small">Enter at least one. During priority registration, it must match the active parishioner list.</p>
         <label for="count-{{ event.id }}">Number attending, including you</label>
         <input id="count-{{ event.id }}" name="party_count" type="number" min="1" max="999" step="1" value="1" required>
+        {% endif %}
         <label for="notes-{{ event.id }}">Notes (optional)</label>
         <textarea id="notes-{{ event.id }}" name="notes" maxlength="2000" rows="4"></textarea>
         <p><button class="btn">Send RSVP for {{ long_date(event.event_date) }}</button></p>
       </form>
+      {% endif %}
       {% else %}
       <p class="rsvp-closed">RSVPs are not open for this event.</p>
       {% endif %}

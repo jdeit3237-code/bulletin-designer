@@ -316,20 +316,49 @@ def test_anniversary_volunteer_calendar_shows_projects_hours_and_capacity(app):
     assert "Can bring supplies" in review and "Hall setup" in review
 
 
-def test_anniversary_priority_rsvp_matches_imported_active_households(app):
+def test_anniversary_priority_rsvp_imports_families_and_selects_members(app):
     admin = setup_admin(app)
     csv_data = (
-        "household_name,email,phone,household_size,notes\n"
-        "Rivera Family,rivera@example.org,(555) 111-2222,3,Active household\n"
-        "Chen Family,chen@example.org,555-333-4444,2,\n"
+        "Member Last,Member First,Family Last Name,Member DUID,Registered,Family Group,"
+        "Member E-Mail,Member Status,Member Type,Family DUID,Home Phone,Mobile Phone,Address,Postal Code\n"
+        "Rivera,Alex,Rivera,M-1,Yes,Active,alex@example.org,Active,Head,F-10,555-111-2222,,10 River Rd,12345\n"
+        "Rivera,Jamie,Rivera,M-2,Yes,Active,jamie@example.org,Active,Wife,F-10,,555-333-4444,10 River Rd,12345\n"
+        "Rivera,Casey,Rivera,M-3,Yes,Inactive,,Inactive,Son,F-10,555-111-2222,,10 River Rd,12345\n"
+        "Chen,Robin,Chen,M-4,Yes,Active,robin@example.org,Active,Head,F-20,555-777-8888,,20 Chen Ave,54321\n"
     ).encode()
     imported = admin.post("/admin/anniversary", data={
         "action": "import_parishioners", "replace": "1",
-        "parishioner_csv": (io.BytesIO(csv_data), "parishioners.csv"),
+        "parishioner_csv": (io.BytesIO(csv_data), "MemberList.csv"),
         "csrf": tok(admin, "/admin/anniversary"),
     }, content_type="multipart/form-data", follow_redirects=True)
-    assert "2 added" in imported.text
-    assert "Rivera Family" in imported.text and "5551112222" in imported.text
+    assert "2 families added" in imported.text and "4 members added" in imported.text
+    assert "Rivera Family" in imported.text
+
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.row_factory = sqlite3.Row
+    rivera = conn.execute("""SELECT id, household_size FROM anniversary_parishioners
+        WHERE external_family_id='F-10'""").fetchone()
+    members = conn.execute("""SELECT id, first_name, active FROM anniversary_family_members
+        WHERE parishioner_id=? ORDER BY external_member_id""", (rivera["id"],)).fetchall()
+    assert rivera["household_size"] == 2
+    assert [(m["first_name"], m["active"]) for m in members] == [
+        ("Alex", 1), ("Jamie", 1), ("Casey", 0)]
+    conn.close()
+
+    family_csv = (
+        "Family,Mailing Name,E-Mail Address,Primary Phone,Primary Address,Postal Code,Registered,Family Group,Family DUID\n"
+        "Rivera Family,Rivera Family,family-rivera@example.org,555-111-2222,10 River Road,12345,Yes,Active,F-10\n"
+        "Chen Family,Chen Family,robin@example.org,555-777-8888,20 Chen Avenue,54321,Yes,Active,F-20\n"
+        "Morgan Family,Morgan Family,morgan@example.org,555-999-0000,30 Morgan Lane,67890,Yes,Inactive,F-30\n"
+        "Shared Family,Shared Family,family-rivera@example.org,555-222-0000,40 Shared St,11111,Yes,Active,F-40\n"
+    ).encode()
+    families_imported = admin.post("/admin/anniversary", data={
+        "action": "import_parishioners",
+        "parishioner_csv": (io.BytesIO(family_csv), "FamilyList.csv"),
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "2 families added, 2 updated" in families_imported.text
 
     admin.post("/admin/anniversary", data={
         "action": "save_event", "event_id": "1", "event_date": "2027-01-12",
@@ -338,28 +367,43 @@ def test_anniversary_priority_rsvp_matches_imported_active_households(app):
     })
     public = app.test_client()
     page = public.get("/65th-anniversary/rsvp")
-    assert "registered active parish households only" in page.text
+    assert "active registered parish family members only" in page.text
+    assert "Find your parish family" in page.text
+    assert "Alex Rivera" not in page.text
 
-    denied = public.post("/65th-anniversary/events/1/rsvp", data={
-        "name": "Unknown Guest", "email": "unknown@example.org", "phone": "",
-        "party_count": "1", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+    denied = public.post("/65th-anniversary/events/1/family", data={
+        "email": "unknown@example.org", "phone": "", "postal_code": "12345",
+        "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
-    assert "limited to active parish households" in denied.text
+    assert "No single eligible parish family matched" in denied.text
+    assert "Alex Rivera" not in denied.text
 
-    too_many = public.post("/65th-anniversary/events/1/rsvp", data={
-        "name": "Rivera Family", "email": "rivera@example.org", "phone": "",
-        "party_count": "4", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+    shared = public.post("/65th-anniversary/events/1/family", data={
+        "email": "family-rivera@example.org", "phone": "",
+        "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
-    assert "limited to 3 registered family member(s)" in too_many.text
+    assert "No single eligible parish family matched" in shared.text
+    assert "Alex Rivera" not in shared.text
+
+    found = public.post("/65th-anniversary/events/1/family", data={
+        "email": "jamie@example.org", "phone": "",
+        "csrf": tok(public, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Family found" in found.text
+    assert "Alex Rivera" in found.text and "Jamie Rivera" in found.text
+    assert "Casey Rivera" in found.text and "(Inactive)" in found.text
+    assert re.search(r'value="%d"\s+disabled' % members[2]["id"], found.text)
 
     accepted = public.post("/65th-anniversary/events/1/rsvp", data={
-        "name": "Rivera Family", "email": "", "phone": "555-111-2222",
-        "party_count": "3", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+        "name": "Alex Rivera", "email": "changed@example.org", "phone": "",
+        "family_members": [str(members[0]["id"]), str(members[1]["id"])],
+        "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
     assert "Your RSVP has been received" in accepted.text
     duplicate = public.post("/65th-anniversary/events/1/rsvp", data={
-        "name": "Rivera Family", "email": "rivera@example.org", "phone": "",
-        "party_count": "3", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+        "name": "Jamie Rivera", "email": "jamie@example.org", "phone": "",
+        "family_members": str(members[1]["id"]),
+        "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
     assert "already has an RSVP" in duplicate.text
 
@@ -368,11 +412,54 @@ def test_anniversary_priority_rsvp_matches_imported_active_households(app):
         "title": "", "summary": "", "rsvp_open": "1", "published": "1",
         "rsvp_phase": "registered_guests", "csrf": tok(admin, "/admin/anniversary"),
     })
+    public.post("/65th-anniversary/events/2/family", data={
+        "email": "", "phone": "555-333-4444",
+        "csrf": tok(public, "/65th-anniversary/rsvp"),
+    })
+    second_phase = public.get("/65th-anniversary/rsvp")
+    assert "including inactive members" in second_phase.text
+    event_two = re.search(r'<section[^>]+id="event-2".*?</section>', second_phase.text, re.S).group(0)
+    assert not re.search(r'value="%d"\s+disabled' % members[2]["id"], event_two)
     guests = public.post("/65th-anniversary/events/2/rsvp", data={
-        "name": "Rivera Family and Guests", "email": "rivera@example.org", "phone": "",
-        "party_count": "8", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+        "name": "Rivera Family and Guests", "email": "jamie@example.org", "phone": "",
+        "family_members": str(members[2]["id"]), "guest_count": "3",
+        "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
     assert "Your RSVP has been received" in guests.text
+    review = admin.get("/admin/anniversary")
+    assert "Alex Rivera, Jamie Rivera" in review.text and "Casey Rivera" in review.text
+    assert "4" in review.text
+
+    admin.post("/admin/anniversary", data={
+        "action": "add_event", "event_date": "2027-08-01", "title": "",
+        "summary": "", "rsvp_open": "1", "published": "1",
+        "rsvp_phase": "registered_guests", "csrf": tok(admin, "/admin/anniversary"),
+    })
+    family_only = app.test_client()
+    found_inactive = family_only.post("/65th-anniversary/events/3/family", data={
+        "email": "morgan@example.org", "phone": "",
+        "csrf": tok(family_only, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Family found" in found_inactive.text
+    assert "does not list individual members" in found_inactive.text
+    family_saved = family_only.post("/65th-anniversary/events/3/rsvp", data={
+        "name": "Morgan Family", "email": "morgan@example.org", "phone": "",
+        "family_count": "2", "guest_count": "1", "notes": "",
+        "csrf": tok(family_only, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Your RSVP has been received" in family_saved.text
+
+    reimported = admin.post("/admin/anniversary", data={
+        "action": "import_parishioners", "replace": "1",
+        "parishioner_csv": (io.BytesIO(csv_data), "MemberList.csv"),
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "0 families added, 2 updated" in reimported.text
+    assert "0 members added, 4 updated" in reimported.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("SELECT COUNT(*) FROM anniversary_parishioners").fetchone()[0] == 4
+    assert conn.execute("SELECT COUNT(*) FROM anniversary_family_members").fetchone()[0] == 4
+    conn.close()
 
 
 def test_anniversary_ministry_ideas_require_admin_publication(app):

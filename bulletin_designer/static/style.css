@@ -662,6 +662,12 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .rsvp-event-heading > p:first-child { color: var(--ann-gold-light); font: bold 14pt "Helvetica Neue", Arial, sans-serif; }
 .anniversary-rsvp-form { padding: 1em 1.5em; }
 .anniversary-rsvp-form textarea { min-height: 7em; }
+.anniversary-family-members { display: grid; gap: .55em; margin: 1em 0; padding: 1em;
+  border: 2px solid var(--ann-gold); border-radius: 10px; }
+.anniversary-family-members label { display: flex; align-items: baseline; gap: .5em; margin: 0;
+  padding: .55em; border-radius: 6px; background: rgba(255,255,255,.82); }
+.anniversary-family-members label:focus-within { outline: 3px solid var(--ann-gold); outline-offset: 2px; }
+.anniversary-family-members label.unavailable { color: #555d68; background: #e9ebee; }
 .concept-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.3em; }
 .concept-grid figure { overflow: hidden; margin: 0; border: 2px solid var(--ann-line); border-radius: 14px; background: var(--ann-navy);
   box-shadow: 0 5px 18px rgba(6,43,79,.14); }
