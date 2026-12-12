@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import zipfile
+from datetime import date, timedelta
 
 import pytest
 
@@ -955,7 +956,7 @@ def test_anniversary_priority_rsvp_imports_families_and_selects_members(app):
     })
     public = app.test_client()
     page = public.get("/65th-anniversary/rsvp")
-    assert "active registered parish family members only" in page.text
+    assert "active registered parish families" in page.text
     assert "Find your parish family" in page.text
     assert "Alex Rivera" not in page.text
 
@@ -1048,6 +1049,160 @@ def test_anniversary_priority_rsvp_imports_families_and_selects_members(app):
     assert conn.execute("SELECT COUNT(*) FROM anniversary_parishioners").fetchone()[0] == 4
     assert conn.execute("SELECT COUNT(*) FROM anniversary_family_members").fetchone()[0] == 4
     conn.close()
+
+
+def test_anniversary_ministry_assignment_prioritizes_household_by_date(app):
+    admin = setup_admin(app)
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    now = "2026-12-12T12:00:00"
+    conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,phone,household_size,active,registered,family_group,
+         external_family_id,created) VALUES(?,?,?,?,?,?,?,?,?)""",
+                 ("Rivera Family", "rivera@example.org", "", 2, 1, 1, "Active",
+                  "F-10", now))
+    rivera_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,phone,household_size,active,registered,family_group,
+         external_family_id,created) VALUES(?,?,?,?,?,?,?,?,?)""",
+                 ("Chen Family", "chen@example.org", "", 1, 1, 1, "Active",
+                  "F-20", now))
+    chen_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("""INSERT INTO anniversary_family_members
+        (parishioner_id,external_member_id,first_name,last_name,email,registered,active,created)
+        VALUES(?,?,?,?,?,?,?,?)""",
+                 (rivera_id, "M-1", "Alex", "Rivera", "alex@example.org", 1, 1, now))
+    alex_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("""INSERT INTO anniversary_family_members
+        (parishioner_id,external_member_id,first_name,last_name,email,registered,active,created)
+        VALUES(?,?,?,?,?,?,?,?)""",
+                 (rivera_id, "M-2", "Jamie", "Rivera", "jamie@example.org", 1, 1, now))
+    jamie_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("""INSERT INTO anniversary_family_members
+        (parishioner_id,external_member_id,first_name,last_name,email,registered,active,created)
+        VALUES(?,?,?,?,?,?,?,?)""",
+                 (chen_id, "M-3", "Robin", "Chen", "robin@example.org", 1, 1, now))
+    conn.commit()
+    conn.close()
+
+    assigned = admin.post("/65th-anniversary/admin/users", data={
+        "action": "assign_member_ministry", "member_id": str(alex_id), "ministry_id": "1",
+        "member_search": "Rivera", "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    }, follow_redirects=True)
+    assert "the household now has ministry-family RSVP priority" in assigned.text
+    assert "Alex Rivera" in assigned.text and "Music" in assigned.text
+
+    today = date.today()
+    event_date = (today + timedelta(days=30)).isoformat()
+
+    def save_schedule(ministry_date, registered_date, public_date):
+        return admin.post("/65th-anniversary/admin/events", data={
+            "action": "save_event", "event_id": "1", "event_date": event_date,
+            "title": "Priority event", "summary": "", "rsvp_open": "1", "published": "1",
+            "rsvp_phase": "public", "ministry_rsvp_date": ministry_date,
+            "registered_rsvp_date": registered_date, "public_rsvp_date": public_date,
+            "csrf": tok(admin, "/65th-anniversary/admin/events"),
+        }, follow_redirects=True)
+
+    saved = save_schedule(
+        (today + timedelta(days=1)).isoformat(),
+        (today + timedelta(days=2)).isoformat(),
+        (today + timedelta(days=3)).isoformat(),
+    )
+    assert "Anniversary event saved" in saved.text
+    closed = app.test_client().get("/65th-anniversary/rsvp")
+    assert "Registration has not opened yet" in closed.text
+    assert 'action="/65th-anniversary/events/1/family"' not in closed.text
+
+    save_schedule(
+        today.isoformat(),
+        (today + timedelta(days=1)).isoformat(),
+        (today + timedelta(days=2)).isoformat(),
+    )
+    ministry_client = app.test_client()
+    ministry_page = ministry_client.get("/65th-anniversary/rsvp")
+    assert "ministry members and their registered families" in ministry_page.text
+    denied = ministry_client.post("/65th-anniversary/events/1/family", data={
+        "email": "chen@example.org", "phone": "",
+        "csrf": tok(ministry_client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "No single eligible parish family matched" in denied.text
+    found = ministry_client.post("/65th-anniversary/events/1/family", data={
+        "email": "rivera@example.org", "phone": "",
+        "csrf": tok(ministry_client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Family found" in found.text
+    assert "Alex Rivera" in found.text and "Jamie Rivera" in found.text
+    assert not re.search(r'value="%d"\s+disabled' % jamie_id, found.text)
+
+    export = admin.get("/65th-anniversary/admin/ministry-priority.csv")
+    assert export.status_code == 200
+    assert "attachment;" in export.headers["Content-Disposition"]
+    assert "Rivera Family" in export.text and "Alex Rivera" in export.text
+    assert "Alex Rivera, Jamie Rivera" in export.text
+
+    removed = admin.post("/65th-anniversary/admin/users", data={
+        "action": "remove_member_ministry", "member_id": str(alex_id), "ministry_id": "1",
+        "member_search": "Rivera", "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    }, follow_redirects=True)
+    assert "was removed from Music" in removed.text
+    no_priority = app.test_client()
+    denied_after_removal = no_priority.post("/65th-anniversary/events/1/family", data={
+        "email": "rivera@example.org", "phone": "",
+        "csrf": tok(no_priority, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "No single eligible parish family matched" in denied_after_removal.text
+
+    admin.post("/65th-anniversary/admin/users", data={
+        "action": "assign_member_ministry", "member_id": str(alex_id), "ministry_id": "1",
+        "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    })
+    save_schedule(
+        (today - timedelta(days=1)).isoformat(),
+        today.isoformat(),
+        (today + timedelta(days=1)).isoformat(),
+    )
+    family_client = app.test_client()
+    family_found = family_client.post("/65th-anniversary/events/1/family", data={
+        "email": "chen@example.org", "phone": "",
+        "csrf": tok(family_client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Family found" in family_found.text
+    assert "Robin Chen" in family_found.text
+
+    save_schedule(
+        (today - timedelta(days=2)).isoformat(),
+        (today - timedelta(days=1)).isoformat(),
+        today.isoformat(),
+    )
+    public_page = app.test_client().get("/65th-anniversary/rsvp")
+    assert "Registration is open to everyone else" in public_page.text
+    assert 'name="party_count"' in public_page.text
+
+
+def test_anniversary_rsvp_schedule_requires_complete_ordered_dates(app):
+    admin = setup_admin(app)
+    today = date.today()
+    event_date = (today + timedelta(days=30)).isoformat()
+    incomplete = admin.post("/65th-anniversary/admin/events", data={
+        "action": "save_event", "event_id": "1", "event_date": event_date,
+        "title": "", "summary": "", "rsvp_open": "1", "published": "1",
+        "rsvp_phase": "public", "ministry_rsvp_date": today.isoformat(),
+        "registered_rsvp_date": "", "public_rsvp_date": "",
+        "csrf": tok(admin, "/65th-anniversary/admin/events"),
+    }, follow_redirects=True)
+    assert "Enter all three RSVP opening dates" in incomplete.text
+
+    unordered = admin.post("/65th-anniversary/admin/events", data={
+        "action": "save_event", "event_id": "1", "event_date": event_date,
+        "title": "", "summary": "", "rsvp_open": "1", "published": "1",
+        "rsvp_phase": "public",
+        "ministry_rsvp_date": (today + timedelta(days=3)).isoformat(),
+        "registered_rsvp_date": (today + timedelta(days=2)).isoformat(),
+        "public_rsvp_date": (today + timedelta(days=1)).isoformat(),
+        "csrf": tok(admin, "/65th-anniversary/admin/events"),
+    }, follow_redirects=True)
+    assert "RSVP dates must be ordered Ministry, Families, Everyone Else" in unordered.text
 
 
 def test_anniversary_ministry_ideas_require_admin_publication(app):

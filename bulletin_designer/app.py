@@ -662,7 +662,9 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS event_titles(id INTEGER PRIMARY KEY, title TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS anniversary_events(id INTEGER PRIMARY KEY, slug TEXT UNIQUE,
             title TEXT DEFAULT '', event_date TEXT NOT NULL, summary TEXT DEFAULT '',
-            rsvp_open INTEGER DEFAULT 1, published INTEGER DEFAULT 1, position INTEGER DEFAULT 0);
+            rsvp_open INTEGER DEFAULT 1, published INTEGER DEFAULT 1, position INTEGER DEFAULT 0,
+            ministry_rsvp_date TEXT DEFAULT '', registered_rsvp_date TEXT DEFAULT '',
+            public_rsvp_date TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS anniversary_rsvps(id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL,
             name TEXT NOT NULL, contact TEXT NOT NULL, party_count INTEGER NOT NULL,
             notes TEXT DEFAULT '', created TEXT NOT NULL);
@@ -717,6 +719,9 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS anniversary_ministries(id INTEGER PRIMARY KEY,
             name TEXT UNIQUE NOT NULL, description TEXT DEFAULT '', active INTEGER DEFAULT 1,
             position INTEGER DEFAULT 0, created TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS anniversary_member_ministries(
+            family_member_id INTEGER NOT NULL, ministry_id INTEGER NOT NULL, created TEXT NOT NULL,
+            PRIMARY KEY(family_member_id, ministry_id));
         CREATE TABLE IF NOT EXISTS anniversary_ministry_ideas(id INTEGER PRIMARY KEY,
             ministry_id INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
             submitted_by INTEGER, submitter_name TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
@@ -794,6 +799,10 @@ def create_app(config=None):
             conn.execute("ALTER TABLE anniversary_history_stories ADD COLUMN document_thumbnail TEXT DEFAULT ''")
         if "rsvp_phase" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_events)")}:
             conn.execute("ALTER TABLE anniversary_events ADD COLUMN rsvp_phase TEXT NOT NULL DEFAULT 'public'")
+        event_columns = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_events)")}
+        for column in ("ministry_rsvp_date", "registered_rsvp_date", "public_rsvp_date"):
+            if column not in event_columns:
+                conn.execute(f"ALTER TABLE anniversary_events ADD COLUMN {column} TEXT DEFAULT ''")
         if "parishioner_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}:
             conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN parishioner_id INTEGER")
         rsvp_columns = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}
@@ -826,6 +835,8 @@ def create_app(config=None):
             ON anniversary_team_members(team_id, family_member_id) WHERE family_member_id IS NOT NULL""")
         conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS anniversary_slot_family_member
             ON anniversary_shift_signups(slot_id, family_member_id) WHERE family_member_id IS NOT NULL""")
+        conn.execute("""CREATE INDEX IF NOT EXISTS anniversary_member_ministries_ministry
+            ON anniversary_member_ministries(ministry_id, family_member_id)""")
         conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS anniversary_parishioners_external
             ON anniversary_parishioners(external_family_id) WHERE external_family_id<>''""")
         if "deleted" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_concepts)")}:
@@ -2444,8 +2455,12 @@ def create_app(config=None):
     @app.route("/65th-anniversary/rsvp")
     def anniversary_rsvp_page():
         conn = db()
-        events = conn.execute("""SELECT * FROM anniversary_events
-            WHERE published=1 ORDER BY event_date, position, id""").fetchall()
+        events = [dict(row) for row in conn.execute("""SELECT * FROM anniversary_events
+            WHERE published=1 ORDER BY event_date, position, id""").fetchall()]
+        for event in events:
+            event["rsvp_phase"] = effective_anniversary_rsvp_phase(event)
+            event["accepting_rsvps"] = bool(event["rsvp_open"]
+                                             and event["rsvp_phase"] != "closed")
         verified = session.get("anniversary_verified_families") or {}
         family_by_event = {}
         for event in events:
@@ -2453,9 +2468,9 @@ def create_app(config=None):
             if not household_id:
                 continue
             household = conn.execute("""SELECT * FROM anniversary_parishioners
-                WHERE id=? AND (active=1 OR (?='registered_guests' AND registered=1))""",
-                                     (household_id, event["rsvp_phase"])).fetchone()
-            if not household:
+                WHERE id=?""", (household_id,)).fetchone()
+            if not household or not anniversary_household_phase_eligible(
+                    conn, household_id, event["rsvp_phase"]):
                 continue
             members = conn.execute("""SELECT * FROM anniversary_family_members
                 WHERE parishioner_id=? ORDER BY active DESC, registered DESC,
@@ -2474,6 +2489,46 @@ def create_app(config=None):
         digits = re.sub(r"\D", "", value or "")
         return digits[-10:] if len(digits) >= 10 else digits
 
+    def effective_anniversary_rsvp_phase(event, today=None):
+        today = (today or date.today()).isoformat()
+        ministry_date = event["ministry_rsvp_date"] or ""
+        registered_date = event["registered_rsvp_date"] or ""
+        public_date = event["public_rsvp_date"] or ""
+        if ministry_date and registered_date and public_date:
+            if today >= public_date:
+                return "public"
+            if today >= registered_date:
+                return "registered"
+            if today >= ministry_date:
+                return "ministry"
+            return "closed"
+        return event["rsvp_phase"] if event["rsvp_phase"] in (
+            "ministry", "registered", "registered_guests", "public") else "public"
+
+    def anniversary_household_has_ministry_priority(conn, household_id):
+        return bool(conn.execute("""SELECT 1
+            FROM anniversary_family_members m
+            WHERE m.parishioner_id=? AND m.active=1 AND m.registered=1
+            AND EXISTS (
+                SELECT 1 FROM anniversary_member_ministries mm
+                JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+                WHERE mm.family_member_id=m.id AND ministry.active=1
+            ) LIMIT 1""", (household_id,)).fetchone())
+
+    def anniversary_household_phase_eligible(conn, household_id, phase):
+        household = conn.execute("""SELECT active,registered FROM anniversary_parishioners
+            WHERE id=?""", (household_id,)).fetchone()
+        if not household:
+            return False
+        if phase == "ministry":
+            return bool(household["active"] and household["registered"]
+                        and anniversary_household_has_ministry_priority(conn, household_id))
+        if phase == "registered":
+            return bool(household["active"] and household["registered"])
+        if phase == "registered_guests":
+            return bool(household["registered"])
+        return True
+
     @app.route("/65th-anniversary/events/<int:event_id>/family", methods=["POST"])
     def anniversary_family_lookup(event_id):
         conn = db()
@@ -2481,6 +2536,11 @@ def create_app(config=None):
             WHERE id=? AND published=1 AND rsvp_open=1""", (event_id,)).fetchone()
         if not event:
             abort(404)
+        event = dict(event)
+        event["rsvp_phase"] = effective_anniversary_rsvp_phase(event)
+        if event["rsvp_phase"] == "closed":
+            flash("Registration has not opened for this event yet.", "error")
+            return redirect(anniversary_rsvp_url(event_id))
         email = request.form.get("email", "").strip().lower()[:200]
         phone = normalized_anniversary_phone(request.form.get("phone", "").strip())[:20]
         first_name = request.form.get("first_name", "").strip()[:80]
@@ -2499,12 +2559,10 @@ def create_app(config=None):
                 LEFT JOIN anniversary_family_members m ON m.parishioner_id=p.id
                 WHERE """ + " OR ".join(conditions), values).fetchall()
         elif (first_name and last_name) or len(household_name) >= 2:
-            eligibility = "p.active=1" if event["rsvp_phase"] == "registered" else "p.registered=1"
-            candidates = conn.execute(f"""SELECT p.id,p.household_name,m.first_name,m.last_name
+            candidates = conn.execute("""SELECT p.id,p.household_name,m.first_name,m.last_name
                 FROM anniversary_parishioners p
                 LEFT JOIN anniversary_family_members m ON m.parishioner_id=p.id
-                WHERE {eligibility}
-                AND TRIM(COALESCE(p.email,''))='' AND TRIM(COALESCE(p.phone,''))=''
+                WHERE TRIM(COALESCE(p.email,''))='' AND TRIM(COALESCE(p.phone,''))=''
                 AND NOT EXISTS (
                     SELECT 1 FROM anniversary_family_members m
                     WHERE m.parishioner_id=p.id AND m.active=1
@@ -2521,6 +2579,8 @@ def create_app(config=None):
                     candidate["first_name"], candidate["last_name"]) if part))
             matches = [] if len(requested_tokens) < 2 else [
                 {"id": candidate_id} for candidate_id, names in candidate_names.items()
+                if anniversary_household_phase_eligible(
+                    conn, candidate_id, event["rsvp_phase"])
                 if any(requested_tokens.issubset(set(re.findall(
                     r"[a-z0-9]+", candidate_name.lower())))
                        for candidate_name in names)]
@@ -2532,8 +2592,8 @@ def create_app(config=None):
         else:
             family = conn.execute("""SELECT id, active, registered FROM anniversary_parishioners
                 WHERE id=?""", (matches[0]["id"],)).fetchone()
-            eligible = family and (family["active"] if event["rsvp_phase"] == "registered"
-                                   else family["registered"])
+            eligible = family and anniversary_household_phase_eligible(
+                conn, family["id"], event["rsvp_phase"])
             if not eligible:
                 flash("No single eligible parish family matched that information. Try another listed email or phone, or contact the parish office.", "error")
             else:
@@ -2547,9 +2607,12 @@ def create_app(config=None):
     def anniversary_rsvp_assistance(event_id):
         conn = db()
         event = conn.execute("""SELECT * FROM anniversary_events
-            WHERE id=? AND published=1 AND rsvp_open=1
-            AND rsvp_phase IN ('registered','registered_guests')""", (event_id,)).fetchone()
+            WHERE id=? AND published=1 AND rsvp_open=1""", (event_id,)).fetchone()
         if not event:
+            abort(404)
+        event = dict(event)
+        event["rsvp_phase"] = effective_anniversary_rsvp_phase(event)
+        if event["rsvp_phase"] not in ("ministry", "registered", "registered_guests"):
             abort(404)
         if request.method == "GET":
             return render_template("anniversary_rsvp_assistance.html", event=event, form={})
@@ -3501,8 +3564,13 @@ def create_app(config=None):
             WHERE id=? AND published=1""", (event_id,)).fetchone()
         if not event:
             abort(404)
+        event = dict(event)
+        event["rsvp_phase"] = effective_anniversary_rsvp_phase(event)
         if not event["rsvp_open"]:
             flash("RSVPs are not open for this event.", "error")
+            return redirect(anniversary_rsvp_url(event_id))
+        if event["rsvp_phase"] == "closed":
+            flash("Registration has not opened for this event yet.", "error")
             return redirect(anniversary_rsvp_url(event_id))
 
         name = request.form.get("name", "").strip()
@@ -3517,7 +3585,8 @@ def create_app(config=None):
         contact = " / ".join(part for part in (email, phone) if part)
         notes = request.form.get("notes", "").strip()
         raw_count = request.form.get("party_count", "").strip()
-        phase = event["rsvp_phase"] if event["rsvp_phase"] in ("registered", "registered_guests", "public") else "public"
+        phase = event["rsvp_phase"] if event["rsvp_phase"] in (
+            "ministry", "registered", "registered_guests", "public") else "public"
         parishioner = None
         selected_members = []
         errors = []
@@ -3529,9 +3598,11 @@ def create_app(config=None):
             errors.append("Enter a valid email address.")
         if phase != "public":
             household_id = (session.get("anniversary_verified_families") or {}).get(str(event_id))
-            parishioner = conn.execute("""SELECT * FROM anniversary_parishioners
-                WHERE id=? AND (active=1 OR (?='registered_guests' AND registered=1))""",
-                                       (household_id, phase)).fetchone() if household_id else None
+            parishioner = (conn.execute("""SELECT * FROM anniversary_parishioners
+                WHERE id=?""", (household_id,)).fetchone() if household_id else None)
+            if parishioner and not anniversary_household_phase_eligible(
+                    conn, parishioner["id"], phase):
+                parishioner = None
             if not parishioner:
                 errors.append("Find your active parish family before submitting this priority RSVP.")
             else:
@@ -3550,7 +3621,8 @@ def create_app(config=None):
                         pass
                 if has_member_records and member_ids:
                     placeholders = ",".join("?" * len(member_ids))
-                    active_member_filter = "AND active=1" if phase == "registered" else ""
+                    active_member_filter = ("AND active=1"
+                                            if phase in ("ministry", "registered") else "")
                     selected_members = conn.execute(f"""SELECT * FROM anniversary_family_members
                         WHERE parishioner_id=? AND registered=1 {active_member_filter}
                         AND id IN ({placeholders}) ORDER BY last_name, first_name, id""",
@@ -7424,6 +7496,40 @@ def create_app(config=None):
         return (title or "Imported historical story", text[:200000], original_name,
                 stored_name, mimetypes[ext], thumbnail)
 
+    @app.route("/65th-anniversary/admin/ministry-priority.csv")
+    @need("admin")
+    def anniversary_ministry_priority_export():
+        rows = db().execute("""SELECT p.household_name, assigned.first_name,
+            assigned.last_name, ministry.name AS ministry_name,
+            (SELECT GROUP_CONCAT(TRIM(COALESCE(member.first_name,'') || ' ' ||
+                COALESCE(member.last_name,'')), ', ')
+             FROM anniversary_family_members member
+             WHERE member.parishioner_id=p.id AND member.active=1 AND member.registered=1)
+                AS eligible_family_members
+            FROM anniversary_member_ministries mm
+            JOIN anniversary_family_members assigned ON assigned.id=mm.family_member_id
+            JOIN anniversary_parishioners p ON p.id=assigned.parishioner_id
+            JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+            WHERE assigned.active=1 AND assigned.registered=1
+              AND p.active=1 AND p.registered=1 AND ministry.active=1
+            ORDER BY p.household_name, assigned.last_name, assigned.first_name, ministry.name""").fetchall()
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(("Household", "Assigned ministry member", "Ministry",
+                         "Eligible active registered family members"))
+        for row in rows:
+            writer.writerow((
+                row["household_name"],
+                " ".join(part for part in (row["first_name"], row["last_name"]) if part),
+                row["ministry_name"],
+                row["eligible_family_members"] or "",
+            ))
+        response = make_response("\ufeff" + output.getvalue())
+        response.mimetype = "text/csv"
+        response.headers["Content-Disposition"] = (
+            'attachment; filename="anniversary-ministry-priority.csv"')
+        return response
+
     @app.route("/admin/anniversary", methods=["GET", "POST"])
     @app.route("/65th-anniversary/admin", methods=["GET", "POST"])
     @app.route("/65th-anniversary/admin/<section>", methods=["GET", "POST"])
@@ -7458,6 +7564,7 @@ def create_app(config=None):
                     "add_ministry_idea": "ministries", "save_ministry_idea": "ministries",
                     "delete_ministry_idea": "ministries",
                     "import_parishioners": "users", "save_parishioner": "users",
+                    "assign_member_ministry": "users", "remove_member_ministry": "users",
                     "set_member_access": "users", "assign_family_member_team": "users",
                     "assign_family_member_slot": "users",
                     "approve_anniversary_user": "users",
@@ -7473,6 +7580,7 @@ def create_app(config=None):
                              "assign_family_member_team", "assign_family_member_slot",
                              "add_volunteer_slot", "save_volunteer_slot", "save_shift_signup",
                              "delete_shift_signup", "import_parishioners", "save_parishioner",
+                             "assign_member_ministry", "remove_member_ministry",
                              "add_ministry", "save_ministry", "add_ministry_idea",
                              "save_ministry_idea", "delete_ministry_idea",
                              "set_member_access",
@@ -7499,8 +7607,27 @@ def create_app(config=None):
                 title = request.form.get("title", "").strip()
                 summary = request.form.get("summary", "").strip()
                 rsvp_phase = request.form.get("rsvp_phase", "public")
-                if rsvp_phase not in ("registered", "registered_guests", "public"):
+                if rsvp_phase not in ("ministry", "registered", "registered_guests", "public"):
                     rsvp_phase = "public"
+                schedule = []
+                for field in ("ministry_rsvp_date", "registered_rsvp_date",
+                              "public_rsvp_date"):
+                    value = request.form.get(field, "").strip()
+                    if value:
+                        try:
+                            value = date.fromisoformat(value).isoformat()
+                        except ValueError:
+                            flash("Enter valid RSVP opening dates.", "error")
+                            return redirect(url_for("anniversary_admin", section=admin_section))
+                    schedule.append(value)
+                if any(schedule) and not all(schedule):
+                    flash("Enter all three RSVP opening dates to use automatic phases.", "error")
+                    return redirect(url_for("anniversary_admin", section=admin_section))
+                if all(schedule) and not (
+                        schedule[0] <= schedule[1] <= schedule[2] <= event_date):
+                    flash("RSVP dates must be ordered Ministry, Families, Everyone Else "
+                          "and cannot be after the event.", "error")
+                    return redirect(url_for("anniversary_admin", section=admin_section))
                 if len(title) > 160 or len(summary) > 2000:
                     flash("Event titles must be 160 characters or fewer and details 2,000 characters or fewer.", "error")
                     return redirect(url_for("anniversary_admin", section=admin_section))
@@ -7508,21 +7635,25 @@ def create_app(config=None):
                     slug = "anniversary-" + event_date + "-" + secrets.token_hex(4)
                     position = conn.execute("SELECT COALESCE(MAX(position),-1)+1 FROM anniversary_events").fetchone()[0]
                     conn.execute("""INSERT INTO anniversary_events
-                        (slug,title,event_date,summary,rsvp_open,published,position,rsvp_phase)
-                        VALUES(?,?,?,?,?,?,?,?)""",
+                        (slug,title,event_date,summary,rsvp_open,published,position,rsvp_phase,
+                         ministry_rsvp_date,registered_rsvp_date,public_rsvp_date)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                                  (slug, title, event_date, summary,
                                   1 if request.form.get("rsvp_open") else 0,
-                                  1 if request.form.get("published") else 0, position, rsvp_phase))
+                                  1 if request.form.get("published") else 0, position, rsvp_phase,
+                                  *schedule))
                 else:
                     event_id = int(request.form.get("event_id", 0))
                     if not conn.execute("SELECT 1 FROM anniversary_events WHERE id=?", (event_id,)).fetchone():
                         abort(404)
                     conn.execute("""UPDATE anniversary_events
-                        SET title=?, event_date=?, summary=?, rsvp_open=?, published=?, rsvp_phase=?
+                        SET title=?, event_date=?, summary=?, rsvp_open=?, published=?, rsvp_phase=?,
+                            ministry_rsvp_date=?,registered_rsvp_date=?,public_rsvp_date=?
                         WHERE id=?""",
                                  (title, event_date, summary,
                                   1 if request.form.get("rsvp_open") else 0,
-                                  1 if request.form.get("published") else 0, rsvp_phase, event_id))
+                                  1 if request.form.get("published") else 0, rsvp_phase,
+                                  *schedule, event_id))
                 conn.commit()
                 flash("Anniversary event saved.", "ok")
             elif action == "delete_rsvp":
@@ -8240,6 +8371,47 @@ def create_app(config=None):
                                   request.form.get("notes", "").strip()[:1000], parishioner_id))
                     conn.commit()
                     flash("Parish household saved.", "ok")
+            elif action in ("assign_member_ministry", "remove_member_ministry"):
+                member_id = int(request.form.get("member_id", 0))
+                member = conn.execute("""SELECT m.id,m.first_name,m.last_name,m.parishioner_id
+                    FROM anniversary_family_members m WHERE m.id=?""", (member_id,)).fetchone()
+                if not member:
+                    abort(404)
+                display_name = " ".join(
+                    part for part in (member["first_name"], member["last_name"]) if part)
+                ministry_id = int(request.form.get("ministry_id", 0))
+                ministry = conn.execute("""SELECT id,name FROM anniversary_ministries
+                    WHERE id=? AND active=1""", (ministry_id,)).fetchone()
+                if not ministry:
+                    abort(404)
+                if action == "assign_member_ministry":
+                    duplicate = conn.execute("""SELECT 1 FROM anniversary_member_ministries
+                        WHERE family_member_id=? AND ministry_id=?""",
+                                             (member_id, ministry_id)).fetchone()
+                    if duplicate:
+                        flash(f"{display_name} is already assigned to {ministry['name']}.",
+                              "error")
+                    else:
+                        conn.execute("""INSERT INTO anniversary_member_ministries
+                            (family_member_id,ministry_id,created) VALUES(?,?,?)""",
+                                     (member_id, ministry_id,
+                                      datetime.utcnow().isoformat(timespec="seconds")))
+                        conn.commit()
+                        flash(f"{display_name} was added to {ministry['name']}; "
+                              "the household now has ministry-family RSVP priority.", "ok")
+                else:
+                    cursor = conn.execute("""DELETE FROM anniversary_member_ministries
+                        WHERE family_member_id=? AND ministry_id=?""",
+                                          (member_id, ministry_id))
+                    conn.commit()
+                    if not cursor.rowcount:
+                        abort(404)
+                    flash(f"{display_name} was removed from {ministry['name']}.", "ok")
+                return redirect(url_for(
+                    "anniversary_admin", section="users",
+                    member_search=request.form.get("member_search", "").strip()[:100],
+                    ministry_id=request.form.get("member_ministry_filter", "").strip(),
+                    priority_only="1" if request.form.get("priority_only") else ""))
             elif action == "add_ministry":
                 name = request.form.get("name", "").strip()[:160]
                 if not name:
@@ -8437,12 +8609,14 @@ def create_app(config=None):
                 abort(400)
             return redirect(url_for("anniversary_admin", section=admin_section))
 
-        events = conn.execute("""SELECT e.*,
+        events = [dict(row) for row in conn.execute("""SELECT e.*,
             COUNT(CASE WHEN r.status='approved' THEN 1 END) AS response_count,
             COALESCE(SUM(CASE WHEN r.status='approved' THEN r.party_count ELSE 0 END),0) AS attendee_count,
             COUNT(CASE WHEN r.status='pending' THEN 1 END) AS pending_count
             FROM anniversary_events e LEFT JOIN anniversary_rsvps r ON r.event_id=e.id
-            GROUP BY e.id ORDER BY e.event_date, e.position, e.id""").fetchall()
+            GROUP BY e.id ORDER BY e.event_date, e.position, e.id""").fetchall()]
+        for event in events:
+            event["effective_rsvp_phase"] = effective_anniversary_rsvp_phase(event)
         rsvps = conn.execute("""SELECT r.*, e.event_date, e.title AS event_title
             ,(SELECT GROUP_CONCAT(rm.member_name, ', ') FROM anniversary_rsvp_members rm
               WHERE rm.rsvp_id=r.id) AS family_attendees
@@ -8450,7 +8624,12 @@ def create_app(config=None):
             ORDER BY e.event_date, r.created DESC, r.id DESC""").fetchall()
         concepts = results = teams = team_members = volunteer_slots = shift_signups = parishioners = ministries = ministry_ideas = anniversary_users = member_results = []
         member_search = request.args.get("member_search", "").strip()[:100]
-        member_count = member_access_count = 0
+        try:
+            member_ministry_filter = int(request.args.get("ministry_id", "0"))
+        except ValueError:
+            member_ministry_filter = 0
+        priority_only = request.args.get("priority_only") == "1"
+        member_count = member_access_count = ministry_member_count = priority_household_count = 0
         results_public = False
         ballot_count = 0
         if g.user["role"] == "admin":
@@ -8486,11 +8665,37 @@ def create_app(config=None):
             member_count = conn.execute("SELECT COUNT(*) FROM anniversary_family_members").fetchone()[0]
             member_access_count = conn.execute("""SELECT COUNT(*) FROM anniversary_family_members
                 WHERE access_level='anniversary'""").fetchone()[0]
-            if member_search:
+            ministry_member_count = conn.execute("""SELECT COUNT(DISTINCT mm.family_member_id)
+                FROM anniversary_member_ministries mm
+                JOIN anniversary_family_members m ON m.id=mm.family_member_id
+                JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+                WHERE m.active=1 AND m.registered=1 AND ministry.active=1""").fetchone()[0]
+            priority_household_count = conn.execute("""SELECT COUNT(DISTINCT m.parishioner_id)
+                FROM anniversary_family_members m
+                WHERE m.active=1 AND m.registered=1
+                AND EXISTS (
+                    SELECT 1 FROM anniversary_member_ministries mm
+                    JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+                    WHERE mm.family_member_id=m.id AND ministry.active=1
+                )""").fetchone()[0]
+            if member_search or member_ministry_filter or priority_only:
                 like = "%" + member_search.lower() + "%"
                 phone = normalized_anniversary_phone(member_search)
                 member_results = conn.execute("""SELECT m.*, p.household_name,
                     u.active AS user_active, u.must_reset AS user_must_reset,
+                    (SELECT GROUP_CONCAT(ministry.name, ', ')
+                     FROM anniversary_member_ministries mm
+                     JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+                     WHERE mm.family_member_id=m.id) AS ministry_assignments,
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM anniversary_family_members priority_member
+                        JOIN anniversary_member_ministries mm
+                            ON mm.family_member_id=priority_member.id
+                        JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+                        WHERE priority_member.parishioner_id=m.parishioner_id
+                        AND priority_member.active=1 AND priority_member.registered=1
+                        AND ministry.active=1
+                    ) THEN 1 ELSE 0 END AS ministry_priority,
                     (SELECT GROUP_CONCAT(t.name, ', ') FROM anniversary_team_members tm
                      JOIN anniversary_teams t ON t.id=tm.team_id
                      WHERE tm.family_member_id=m.id AND tm.status<>'declined') AS team_assignments,
@@ -8500,13 +8705,25 @@ def create_app(config=None):
                     FROM anniversary_family_members m
                     JOIN anniversary_parishioners p ON p.id=m.parishioner_id
                     LEFT JOIN users u ON u.id=m.user_id
-                    WHERE lower(m.first_name || ' ' || m.last_name) LIKE ?
-                       OR lower(m.email) LIKE ?
-                       OR lower(p.household_name) LIKE ?
-                       OR (?<>'' AND (m.home_phone LIKE ? OR m.mobile_phone LIKE ?))
+                    WHERE (?='' OR lower(m.first_name || ' ' || m.last_name) LIKE ?
+                       OR lower(m.email) LIKE ? OR lower(p.household_name) LIKE ?
+                       OR (?<>'' AND (m.home_phone LIKE ? OR m.mobile_phone LIKE ?)))
+                    AND (?=0 OR EXISTS (
+                        SELECT 1 FROM anniversary_member_ministries mm
+                        WHERE mm.family_member_id=m.id AND mm.ministry_id=?))
+                    AND (?=0 OR EXISTS (
+                        SELECT 1 FROM anniversary_family_members priority_member
+                        JOIN anniversary_member_ministries mm
+                            ON mm.family_member_id=priority_member.id
+                        JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+                        WHERE priority_member.parishioner_id=m.parishioner_id
+                        AND priority_member.active=1 AND priority_member.registered=1
+                        AND ministry.active=1))
                     ORDER BY m.active DESC, m.registered DESC, m.last_name, m.first_name, m.id
-                    LIMIT 100""", (like, like, like, phone, "%" + phone + "%",
-                                   "%" + phone + "%")).fetchall()
+                    LIMIT 100""", (member_search, like, like, like, phone,
+                                   "%" + phone + "%", "%" + phone + "%",
+                                   member_ministry_filter, member_ministry_filter,
+                                   1 if priority_only else 0)).fetchall()
             ministries = conn.execute("""SELECT m.*,
                 (SELECT COUNT(*) FROM anniversary_ministry_ideas i
                  WHERE i.ministry_id=m.id AND i.status='pending') AS pending_count
@@ -8528,6 +8745,10 @@ def create_app(config=None):
                                anniversary_users=anniversary_users, member_search=member_search,
                                member_results=member_results, member_count=member_count,
                                member_access_count=member_access_count,
+                               member_ministry_filter=member_ministry_filter,
+                               priority_only=priority_only,
+                               ministry_member_count=ministry_member_count,
+                               priority_household_count=priority_household_count,
                                admin_section=admin_section)
 
     @app.route("/admin/users", methods=["GET", "POST"])

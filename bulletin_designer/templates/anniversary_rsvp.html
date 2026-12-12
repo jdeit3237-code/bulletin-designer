@@ -13,15 +13,20 @@
         <p>{{ long_date(event.event_date) }}</p>
         <h2 id="event-title-{{ event.id }}">{{ event.title or '65th Anniversary event' }}</h2>
         <p>{{ event.summary or 'Additional details will be shared as plans are confirmed.' }}</p>
-        {% if event.rsvp_phase == 'registered' %}
-        <p><strong>Priority phase:</strong> active registered parish family members only.</p>
+        {% if event.rsvp_phase == 'ministry' %}
+        <p><strong>First priority:</strong> ministry members and their registered families.</p>
+        {% elif event.rsvp_phase == 'registered' %}
+        <p><strong>Family priority:</strong> active registered parish families.</p>
         {% elif event.rsvp_phase == 'registered_guests' %}
         <p><strong>Second phase:</strong> registered family members, including inactive members, plus extended family and friends.</p>
+        {% elif event.rsvp_phase == 'closed' %}
+        <p><strong>Registration has not opened yet.</strong>
+          {% if event.ministry_rsvp_date %}Ministry-family registration opens {{ long_date(event.ministry_rsvp_date) }}.{% endif %}</p>
         {% else %}
-        <p><strong>Registration is open to everyone.</strong></p>
+        <p><strong>Registration is open to everyone else.</strong></p>
         {% endif %}
       </div>
-      {% if event.rsvp_open %}
+      {% if event.accepting_rsvps %}
       {% set family = family_by_event.get(event.id) %}
       {% if event.rsvp_phase != 'public' and not family %}
       <form method="post" action="{{ url_for('anniversary_family_lookup', event_id=event.id) }}" class="anniversary-rsvp-form">
@@ -71,9 +76,9 @@
         <fieldset class="anniversary-family-members">
           <legend>{{ family.household.household_name }}: who will attend?</legend>
           <p>Check every eligible registered family member attending this event.
-            {% if event.rsvp_phase == 'registered' %}Inactive members will become available in the next phase.{% endif %}</p>
+            {% if event.rsvp_phase in ('ministry', 'registered') %}Inactive members will become available in a later phase.{% endif %}</p>
           {% for member in family.members %}
-          {% set unavailable = not member.registered or (event.rsvp_phase == 'registered' and not member.active) %}
+          {% set unavailable = not member.registered or (event.rsvp_phase in ('ministry', 'registered') and not member.active) %}
           <label class="{{ 'unavailable' if unavailable }}">
             <input name="family_members" type="checkbox" value="{{ member.id }}"
               {{ 'disabled' if unavailable }}>
@@ -107,7 +112,7 @@
       </form>
       {% endif %}
       {% else %}
-      <p class="rsvp-closed">RSVPs are not open for this event.</p>
+      <p class="rsvp-closed">{% if event.rsvp_phase == 'closed' %}Registration has not opened yet.{% else %}RSVPs are not open for this event.{% endif %}</p>
       {% endif %}
     </section>
   {% else %}
