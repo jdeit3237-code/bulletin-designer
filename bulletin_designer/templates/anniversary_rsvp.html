@@ -32,6 +32,10 @@
         <input id="lookup-email-{{ event.id }}" name="email" type="email" maxlength="200" autocomplete="email">
         <label for="lookup-phone-{{ event.id }}">Registered phone number</label>
         <input id="lookup-phone-{{ event.id }}" name="phone" type="tel" maxlength="30" autocomplete="tel">
+        <p class="small"><strong>If your family has no email or phone on file:</strong></p>
+        <label for="lookup-household-{{ event.id }}">Exact parish household or family name</label>
+        <input id="lookup-household-{{ event.id }}" name="household_name" type="text" maxlength="160"
+          placeholder="For example: Smith Family">
         <p><button class="btn">Find my family</button></p>
       </form>
       <details class="anniversary-rsvp-form">
@@ -64,8 +68,16 @@
         <label for="name-{{ event.id }}">RSVP contact name</label>
         <input id="name-{{ event.id }}" name="name" type="text" maxlength="120" autocomplete="name" required>
         {% if family %}
+        {% if family.household.email or family.household.phone %}
         <input name="email" type="hidden" value="{{ family.household.email }}">
         <input name="phone" type="hidden" value="{{ family.household.phone }}">
+        {% else %}
+        <p>Your family was found by household name. Enter a current email address or phone number for this RSVP.</p>
+        <label for="verified-email-{{ event.id }}">Current email address</label>
+        <input id="verified-email-{{ event.id }}" name="email" type="email" maxlength="200" autocomplete="email">
+        <label for="verified-phone-{{ event.id }}">Current phone number</label>
+        <input id="verified-phone-{{ event.id }}" name="phone" type="tel" maxlength="30" autocomplete="tel">
+        {% endif %}
         {% if family.members %}
         <fieldset class="anniversary-family-members">
           <legend>{{ family.household.household_name }}: who will attend?</legend>

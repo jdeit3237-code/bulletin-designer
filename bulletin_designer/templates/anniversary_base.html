@@ -35,6 +35,12 @@
       {% else %}
       <a class="back-to-bulletin" href="{{ url_for('dashboard') if g.user else url_for('login') }}">Back to Bulletin</a>
       {% endif %}
+      {% if g.user %}
+      <form class="anniversary-signout" method="post" action="{{ url_for('logout') }}">
+        <input type="hidden" name="csrf" value="{{ csrf() }}">
+        <button type="submit">Sign out</button>
+      </form>
+      {% endif %}
     </nav>
   </div>
 </header>

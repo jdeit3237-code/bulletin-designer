@@ -112,12 +112,16 @@ def test_anniversary_page_is_public_with_seeded_events(app):
 
 def test_anniversary_header_does_not_replace_bulletin_header(app):
     public = app.test_client()
-    assert 'class="anniversary-header"' in public.get("/65th-anniversary/history").text
+    public_page = public.get("/65th-anniversary/history").text
+    assert 'class="anniversary-header"' in public_page
+    assert ">Sign out</button>" not in public_page
     admin = setup_admin(app)
     anniversary_admin = admin.get("/65th-anniversary/admin")
     assert anniversary_admin.status_code == 200
     assert 'class="anniversary-header"' in anniversary_admin.text
     assert 'aria-current=page' in anniversary_admin.text
+    assert ">Sign out</button>" in anniversary_admin.text
+    assert 'action="/logout"' in anniversary_admin.text
     assert "Users &amp; Members" in anniversary_admin.text
     users_admin = admin.get("/65th-anniversary/admin/users")
     assert "Member access directory" in users_admin.text
@@ -239,6 +243,45 @@ def test_anniversary_rsvp_without_contact_on_file_requires_admin_approval(app):
     assert "approved and added to the confirmed totals" in approved.text
     assert "1 confirmed response" in approved.text
     assert "2 attending" in approved.text
+
+
+def test_anniversary_unique_no_contact_family_can_lookup_by_name(app):
+    import sqlite3
+
+    admin = setup_admin(app)
+    admin.post("/admin/anniversary", data={
+        "action": "save_event", "event_id": "1", "event_date": "2027-01-12",
+        "title": "Priority event", "summary": "", "rsvp_open": "1",
+        "published": "1", "rsvp_phase": "registered",
+        "csrf": tok(admin, "/admin/anniversary"),
+    })
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,phone,household_size,active,registered,created)
+        VALUES('Unique Family','','',2,1,1,'2026-12-12')""")
+    household_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("""INSERT INTO anniversary_family_members
+        (parishioner_id,first_name,last_name,member_type,email,home_phone,mobile_phone,
+         registered,active,created)
+        VALUES(?,?,?,?,?,?,?,1,1,'2026-12-12')""",
+                 (household_id, "Pat", "Unique", "Head", "", "", ""))
+    member_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.commit()
+    conn.close()
+
+    public = app.test_client()
+    found = public.post("/65th-anniversary/events/1/family", data={
+        "email": "", "phone": "", "household_name": " unique family ",
+        "csrf": tok(public, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Family found" in found.text
+    assert "Your family was found by household name" in found.text
+    submitted = public.post("/65th-anniversary/events/1/rsvp", data={
+        "name": "Pat Unique", "email": "pat@example.org", "phone": "",
+        "family_members": [str(member_id)],
+        "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Your RSVP has been received" in submitted.text
 
 
 def test_anniversary_admin_can_revise_and_add_events(app):

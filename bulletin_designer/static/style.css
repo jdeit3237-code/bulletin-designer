@@ -619,6 +619,12 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .anniversary-header nav a:hover, .anniversary-header nav a:focus-visible, .anniversary-header nav a[aria-current="page"] {
   color: var(--ann-navy); background: var(--ann-gold-light); }
 .anniversary-header nav .back-to-bulletin { margin-left: .35em; border: 2px solid var(--ann-gold-light); }
+.anniversary-signout { display: inline; margin: 0; }
+.anniversary-signout button { padding: .45em .65em; color: #fff; background: transparent;
+  border: 2px solid var(--ann-gold-light); border-radius: 5px;
+  font: bold 12pt "Helvetica Neue", Arial, sans-serif; cursor: pointer; }
+.anniversary-signout button:hover, .anniversary-signout button:focus-visible {
+  color: var(--ann-navy); background: var(--ann-gold-light); }
 .anniversary-page { margin-top: 0; }
 .anniversary-page, .anniversary-hero-copy, .featured-concept, .anniversary-page-title,
 .anniversary-event, .event-details, .rsvp-event-card, .rsvp-event-heading, .anniversary-rsvp-form,
@@ -917,6 +923,7 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
   .anniversary-header { position: static; }
   .anniversary-brand { min-width: 0; }
   .anniversary-header nav a { width: 100%; }
+  .anniversary-signout, .anniversary-signout button { width: 100%; }
   .anniversary-header nav .back-to-bulletin { margin-left: 0; }
   .anniversary-hero { width: auto; margin-left: -1.2em; margin-right: -1.2em; padding: 2.6em 1.5em 3em; border-radius: 0 0 18px 18px; }
   .anniversary-hero h1 { font-size: clamp(29pt, 12vw, 40pt); }

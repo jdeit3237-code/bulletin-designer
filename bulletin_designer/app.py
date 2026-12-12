@@ -2483,10 +2483,7 @@ def create_app(config=None):
             abort(404)
         email = request.form.get("email", "").strip().lower()[:200]
         phone = normalized_anniversary_phone(request.form.get("phone", "").strip())[:20]
-        if not email and len(phone) < 7:
-            flash("Enter a registered email address or phone number.", "error")
-            return redirect(anniversary_rsvp_url(event_id))
-
+        household_name = request.form.get("household_name", "").strip()[:160]
         conditions, values = [], []
         if email:
             conditions.extend(("p.email=?", "m.email=?"))
@@ -2494,11 +2491,26 @@ def create_app(config=None):
         if len(phone) >= 7:
             conditions.extend(("p.phone=?", "m.home_phone=?", "m.mobile_phone=?"))
             values.extend((phone, phone, phone))
-        matches = conn.execute("""SELECT DISTINCT p.id FROM anniversary_parishioners p
-            LEFT JOIN anniversary_family_members m ON m.parishioner_id=p.id
-            WHERE """ + " OR ".join(conditions), values).fetchall()
+        if conditions:
+            matches = conn.execute("""SELECT DISTINCT p.id FROM anniversary_parishioners p
+                LEFT JOIN anniversary_family_members m ON m.parishioner_id=p.id
+                WHERE """ + " OR ".join(conditions), values).fetchall()
+        elif len(household_name) >= 2:
+            matches = conn.execute("""SELECT p.id FROM anniversary_parishioners p
+                WHERE LOWER(TRIM(p.household_name))=LOWER(TRIM(?))
+                AND TRIM(COALESCE(p.email,''))='' AND TRIM(COALESCE(p.phone,''))=''
+                AND NOT EXISTS (
+                    SELECT 1 FROM anniversary_family_members m
+                    WHERE m.parishioner_id=p.id AND m.active=1
+                    AND (TRIM(COALESCE(m.email,''))<>''
+                         OR TRIM(COALESCE(m.home_phone,''))<>''
+                         OR TRIM(COALESCE(m.mobile_phone,''))<>'')
+                )""", (household_name,)).fetchall()
+        else:
+            flash("Enter a registered email, phone number, or parish household name.", "error")
+            return redirect(anniversary_rsvp_url(event_id))
         if len(matches) != 1:
-            flash("No single eligible parish family matched that information. Try another listed email or phone, or contact the parish office.", "error")
+            flash("No single eligible parish family matched that information. Check the entry or submit it for parish verification.", "error")
         else:
             family = conn.execute("""SELECT id, active, registered FROM anniversary_parishioners
                 WHERE id=?""", (matches[0]["id"],)).fetchone()
@@ -3486,7 +3498,7 @@ def create_app(config=None):
         errors = []
         if len(name) < 2 or len(name) > 120:
             errors.append("Enter your name (2 to 120 characters).")
-        if not email and len(phone) < 7:
+        if phase == "public" and not email and len(phone) < 7:
             errors.append("Enter a valid email address or phone number where we can reach you.")
         elif email and ("@" not in email or len(email) < 5):
             errors.append("Enter a valid email address.")
@@ -3498,9 +3510,11 @@ def create_app(config=None):
             if not parishioner:
                 errors.append("Find your active parish family before submitting this priority RSVP.")
             else:
-                email = parishioner["email"]
-                phone = parishioner["phone"]
+                email = email or parishioner["email"]
+                phone = phone or parishioner["phone"]
                 contact = " / ".join(part for part in (email, phone) if part)
+                if not email and len(phone) < 7:
+                    errors.append("Enter a current email address or phone number where the parish can reach you.")
                 has_member_records = conn.execute("""SELECT 1 FROM anniversary_family_members
                     WHERE parishioner_id=? LIMIT 1""", (parishioner["id"],)).fetchone()
                 member_ids = []
