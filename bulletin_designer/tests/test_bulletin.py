@@ -1091,6 +1091,9 @@ def test_anniversary_ministry_assignment_prioritizes_household_by_date(app):
     }, follow_redirects=True)
     assert "the household now has ministry-family RSVP priority" in assigned.text
     assert "Alex Rivera" in assigned.text and "Music" in assigned.text
+    assert "Assign members to ministries" in assigned.text
+    assert "<summary>Edit household contact records</summary>" in assigned.text
+    assert 'id="ministry-member-directory"' in assigned.text
 
     today = date.today()
     event_date = (today + timedelta(days=30)).isoformat()

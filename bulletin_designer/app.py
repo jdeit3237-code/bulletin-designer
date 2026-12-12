@@ -8411,7 +8411,8 @@ def create_app(config=None):
                     "anniversary_admin", section="users",
                     member_search=request.form.get("member_search", "").strip()[:100],
                     ministry_id=request.form.get("member_ministry_filter", "").strip(),
-                    priority_only="1" if request.form.get("priority_only") else ""))
+                    priority_only="1" if request.form.get("priority_only") else "",
+                    _anchor="ministry-member-directory"))
             elif action == "add_ministry":
                 name = request.form.get("name", "").strip()[:160]
                 if not name:

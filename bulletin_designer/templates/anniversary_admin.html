@@ -436,13 +436,14 @@
   </form>
 </details>
 
-<h3>Member access directory</h3>
+<section id="ministry-member-directory" class="anniversary-admin-focus">
+<h3>Assign members to ministries</h3>
 <p>Search the imported member list by name, family, email, or phone. Assign ministries here; any ministry member gives their entire active registered household first-phase RSVP access.</p>
 <p><strong>{{ ministry_member_count }} ministry member{{ '' if ministry_member_count == 1 else 's' }}</strong>
   representing <strong>{{ priority_household_count }} priority household{{ '' if priority_household_count == 1 else 's' }}</strong>.
   All {{ member_count }} imported members default to <strong>No access</strong>; {{ member_access_count }} currently have Anniversary User access.</p>
 <p><a class="btn secondary" href="{{ url_for('anniversary_ministry_priority_export') }}">Download ministry priority list (CSV)</a></p>
-<form method="get" class="anniversary-member-search">
+<form method="get" action="{{ url_for('anniversary_admin', section='users', _anchor='ministry-member-directory') }}" class="anniversary-member-search">
   <label for="member-search">Find a member</label>
   <input id="member-search" name="member_search" type="search" maxlength="100" value="{{ member_search }}"
     placeholder="Name, family, email, or phone">
@@ -570,7 +571,11 @@
 </table>
 </div>
 {% endif %}
+</section>
 
+<details class="admin-add-event">
+<summary>Edit household contact records</summary>
+<p class="small">Open this section only when you need to change a household name, contact information, size, notes, or active status.</p>
 <div class="anniversary-parishioner-admin">
 {% for parishioner in parishioners %}
   <form method="post">
@@ -596,6 +601,7 @@
   <p>No parishioner households have been imported.</p>
 {% endfor %}
 </div>
+</details>
 {% endif %}
 
 {% if admin_section in ('events', 'all') %}
