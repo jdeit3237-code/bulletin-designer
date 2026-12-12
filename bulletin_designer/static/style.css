@@ -824,8 +824,11 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .anniversary-story-admin form { padding: 1em; border: 2px solid var(--line); border-radius: 10px; background: #fff; }
 .anniversary-story-admin textarea { min-height: 18em; }
 .history-story-list { display: grid; gap: 1.4em; }
+.history-story-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 18em), 1fr)); align-items: start; }
 .history-story-list article { padding: clamp(1.2em, 3vw, 2em); border-left: 7px solid var(--ann-gold);
   border-radius: 0 12px 12px 0; background: #fff; box-shadow: 0 5px 18px rgba(6,43,79,.1); }
+.history-story-grid article { height: 100%; padding: 1em; border: 2px solid var(--ann-line); border-top: 6px solid var(--ann-gold);
+  border-radius: 14px; }
 .history-story-list article h3 { margin: 0 0 .25em; font-size: 22pt; }
 .history-story-list article time { color: var(--ann-blue); font-weight: bold; }
 .history-story-body { margin-top: 1em; white-space: pre-line; line-height: 1.65; }
@@ -846,6 +849,7 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .history-story-transcript summary { color: var(--ann-navy); font-weight: bold; cursor: pointer; }
 .history-story-transcript[open] summary { padding-bottom: .7em; border-bottom: 1px solid var(--ann-line); }
 .history-story-card { width: min(100%, 19em); }
+.history-story-grid .history-story-card { width: 100%; }
 .history-story-card > summary { display: block; padding: .7em; color: var(--ann-navy);
   border: 2px solid var(--ann-gold); border-radius: 12px; background: #fff; cursor: pointer;
   text-align: center; box-shadow: 0 5px 16px rgba(6,43,79,.12); }

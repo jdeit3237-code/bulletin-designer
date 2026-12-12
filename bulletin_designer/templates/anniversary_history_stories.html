@@ -58,7 +58,7 @@
   <p class="anniversary-contribution-note"><a href="{{ url_for('login', next=request.path) }}">Sign in</a> with approved Anniversary access to contribute a story.</p>
   {% endif %}
 
-  <section class="history-story-list" {% if manage %}aria-labelledby="published-stories"{% else %}aria-label="Published stories"{% endif %}>
+  <section class="history-story-list{{ ' history-story-grid' if not manage }}" {% if manage %}aria-labelledby="published-stories"{% else %}aria-label="Published stories"{% endif %}>
     {% if manage %}<h2 id="published-stories">Stories and drafts</h2>{% endif %}
     {% for story in stories %}
     <article class="{{ 'history-draft' if not story.published }}">

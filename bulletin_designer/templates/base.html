@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Bulletin Designer{% endblock %} - St. Peter the Fisherman</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='20261212-1') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='20261212-2') }}">
 {% if font_css %}<style>{{ font_css }}</style>{% endif %}
 </head>
 <body{% block body_attrs %}{% if b is defined and b and b.sunday %} class="{{ theme_classes(b) }}"{% endif %}{% endblock %}>
