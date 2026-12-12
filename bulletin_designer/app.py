@@ -2483,7 +2483,10 @@ def create_app(config=None):
             abort(404)
         email = request.form.get("email", "").strip().lower()[:200]
         phone = normalized_anniversary_phone(request.form.get("phone", "").strip())[:20]
+        first_name = request.form.get("first_name", "").strip()[:80]
+        last_name = request.form.get("last_name", "").strip()[:80]
         household_name = request.form.get("household_name", "").strip()[:160]
+        lookup_name = " ".join(part for part in (first_name, last_name) if part) or household_name
         conditions, values = [], []
         if email:
             conditions.extend(("p.email=?", "m.email=?"))
@@ -2495,9 +2498,12 @@ def create_app(config=None):
             matches = conn.execute("""SELECT DISTINCT p.id FROM anniversary_parishioners p
                 LEFT JOIN anniversary_family_members m ON m.parishioner_id=p.id
                 WHERE """ + " OR ".join(conditions), values).fetchall()
-        elif len(household_name) >= 2:
-            matches = conn.execute("""SELECT p.id FROM anniversary_parishioners p
-                WHERE LOWER(TRIM(p.household_name))=LOWER(TRIM(?))
+        elif (first_name and last_name) or len(household_name) >= 2:
+            eligibility = "p.active=1" if event["rsvp_phase"] == "registered" else "p.registered=1"
+            candidates = conn.execute(f"""SELECT p.id,p.household_name,m.first_name,m.last_name
+                FROM anniversary_parishioners p
+                LEFT JOIN anniversary_family_members m ON m.parishioner_id=p.id
+                WHERE {eligibility}
                 AND TRIM(COALESCE(p.email,''))='' AND TRIM(COALESCE(p.phone,''))=''
                 AND NOT EXISTS (
                     SELECT 1 FROM anniversary_family_members m
@@ -2505,9 +2511,21 @@ def create_app(config=None):
                     AND (TRIM(COALESCE(m.email,''))<>''
                          OR TRIM(COALESCE(m.home_phone,''))<>''
                          OR TRIM(COALESCE(m.mobile_phone,''))<>'')
-                )""", (household_name,)).fetchall()
+                )""").fetchall()
+            requested_tokens = set(re.findall(r"[a-z0-9]+", lookup_name.lower()))
+            candidate_names = {}
+            for candidate in candidates:
+                names = candidate_names.setdefault(candidate["id"], [])
+                names.append(candidate["household_name"] or "")
+                names.append(" ".join(part for part in (
+                    candidate["first_name"], candidate["last_name"]) if part))
+            matches = [] if len(requested_tokens) < 2 else [
+                {"id": candidate_id} for candidate_id, names in candidate_names.items()
+                if any(requested_tokens.issubset(set(re.findall(
+                    r"[a-z0-9]+", candidate_name.lower())))
+                       for candidate_name in names)]
         else:
-            flash("Enter a registered email, phone number, or parish household name.", "error")
+            flash("Enter a registered email, phone number, or both first and last name.", "error")
             return redirect(anniversary_rsvp_url(event_id))
         if len(matches) != 1:
             flash("No single eligible parish family matched that information. Check the entry or submit it for parish verification.", "error")
@@ -2525,7 +2543,7 @@ def create_app(config=None):
                 flash("Family found. Select each registered family member who will attend.", "ok")
         return redirect(anniversary_rsvp_url(event_id))
 
-    @app.route("/65th-anniversary/events/<int:event_id>/rsvp-assistance", methods=["POST"])
+    @app.route("/65th-anniversary/events/<int:event_id>/rsvp-assistance", methods=["GET", "POST"])
     def anniversary_rsvp_assistance(event_id):
         conn = db()
         event = conn.execute("""SELECT * FROM anniversary_events
@@ -2533,8 +2551,14 @@ def create_app(config=None):
             AND rsvp_phase IN ('registered','registered_guests')""", (event_id,)).fetchone()
         if not event:
             abort(404)
-        name = request.form.get("name", "").strip()[:120]
-        household = request.form.get("household_name", "").strip()[:160]
+        if request.method == "GET":
+            return render_template("anniversary_rsvp_assistance.html", event=event, form={})
+        first_name = request.form.get("first_name", "").strip()[:80]
+        last_name = request.form.get("last_name", "").strip()[:80]
+        name = " ".join(part for part in (first_name, last_name) if part)
+        if not name:
+            name = request.form.get("name", "").strip()[:120]
+        household = name or request.form.get("household_name", "").strip()[:160]
         attendees = request.form.get("attendee_names", "").strip()[:2000]
         email = request.form.get("email", "").strip().lower()[:200]
         phone = normalized_anniversary_phone(request.form.get("phone", "").strip())[:20]
@@ -2544,10 +2568,10 @@ def create_app(config=None):
         except ValueError:
             party_count = 0
         errors = []
-        if len(name) < 2:
-            errors.append("Enter the name of the person submitting this request.")
-        if len(household) < 2:
-            errors.append("Enter the parish household or family name.")
+        if not first_name and not request.form.get("name", "").strip():
+            errors.append("Enter your first name.")
+        if not last_name and not request.form.get("name", "").strip():
+            errors.append("Enter your last name.")
         if len(attendees) < 2:
             errors.append("List the family members who plan to attend.")
         if not email and len(phone) < 7:
@@ -2565,7 +2589,8 @@ def create_app(config=None):
         if errors:
             for message in errors:
                 flash(message, "error")
-            return redirect(anniversary_rsvp_url(event_id))
+            return render_template("anniversary_rsvp_assistance.html",
+                                   event=event, form=request.form), 400
         conn.execute("""INSERT INTO anniversary_rsvps
             (event_id,name,contact,party_count,notes,created,status,
              verification_household,verification_attendees)

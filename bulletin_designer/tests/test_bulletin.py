@@ -214,14 +214,26 @@ def test_anniversary_rsvp_without_contact_on_file_requires_admin_approval(app):
         "published": "1", "rsvp_phase": "registered",
         "csrf": tok(admin, "/admin/anniversary"),
     })
+    admin.post("/65th-anniversary/admin", data={
+        "action": "rsvp_only_mode", "enabled": "1",
+        "csrf": tok(admin, "/65th-anniversary/admin"),
+    })
     public = app.test_client()
-    page = public.get("/65th-anniversary/rsvp")
-    assert "I do not have an email address or phone number on file" in page.text
+    page = public.get("/65th-anniversary")
+    assistance_path = "/65th-anniversary/events/1/rsvp-assistance"
+    assert "No email or phone on file" in page.text
+    assert f'href="{assistance_path}"' in page.text
+    assistance = public.get(assistance_path)
+    assert assistance.status_code == 200
+    assert "<h1>No email or phone on file</h1>" in assistance.text
+    assert "Submit for parish verification" in assistance.text
+    assert "Back to Bulletin" not in assistance.text
+    assert 'href="/65th-anniversary#event-1"' in assistance.text
     submitted = public.post("/65th-anniversary/events/1/rsvp-assistance", data={
-        "name": "Pat Parishioner", "household_name": "Parishioner Family",
+        "first_name": "Pat", "last_name": "Parishioner",
         "attendee_names": "Pat Parishioner\nChris Parishioner", "party_count": "2",
         "email": "new-contact@example.org", "phone": "", "notes": "No contact was on file.",
-        "csrf": tok(public, "/65th-anniversary/rsvp"),
+        "csrf": tok(public, assistance_path),
     }, follow_redirects=True)
     assert "awaiting parish verification" in submitted.text
 
@@ -229,13 +241,13 @@ def test_anniversary_rsvp_without_contact_on_file_requires_admin_approval(app):
     pending = conn.execute("""SELECT id,status,verification_household,verification_attendees
         FROM anniversary_rsvps WHERE verification_household<>''""").fetchone()
     conn.close()
-    assert pending[1:] == ("pending", "Parishioner Family",
+    assert pending[1:] == ("pending", "Pat Parishioner",
                            "Pat Parishioner\nChris Parishioner")
 
     review_path = "/65th-anniversary/admin/events"
     review = admin.get(review_path).text
     assert "Pending" in review
-    assert "Parishioner Family" in review
+    assert "Pat Parishioner" in review
     assert "2 attending" not in review
     approved = admin.post(review_path, data={
         "action": "approve_pending_rsvp", "rsvp_id": str(pending[0]),
@@ -272,7 +284,7 @@ def test_anniversary_unique_no_contact_family_can_lookup_by_name(app):
 
     public = app.test_client()
     found = public.post("/65th-anniversary/events/1/family", data={
-        "email": "", "phone": "", "household_name": " unique family ",
+        "email": "", "phone": "", "first_name": "PAT", "last_name": "unique",
         "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
     assert "Family found" in found.text

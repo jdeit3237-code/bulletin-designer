@@ -33,35 +33,24 @@
         <label for="lookup-phone-{{ event.id }}">Registered phone number</label>
         <input id="lookup-phone-{{ event.id }}" name="phone" type="tel" maxlength="30" autocomplete="tel">
         <p class="small"><strong>If your family has no email or phone on file:</strong></p>
-        <label for="lookup-household-{{ event.id }}">Exact parish household or family name</label>
-        <input id="lookup-household-{{ event.id }}" name="household_name" type="text" maxlength="160"
-          placeholder="For example: Smith Family">
-        <p><button class="btn">Find my family</button></p>
+        <div class="rsvp-name-fields">
+          <div>
+            <label for="lookup-first-name-{{ event.id }}">First name</label>
+            <input id="lookup-first-name-{{ event.id }}" name="first_name" type="text"
+              maxlength="80" autocomplete="given-name">
+          </div>
+          <div>
+            <label for="lookup-last-name-{{ event.id }}">Last name</label>
+            <input id="lookup-last-name-{{ event.id }}" name="last_name" type="text"
+              maxlength="80" autocomplete="family-name">
+          </div>
+        </div>
+        <p class="small">Enter the first and last name of a registered family member. Capitalization and punctuation do not need to match the parish records.</p>
+        <div class="rsvp-action-row">
+          <button class="btn">Find my family</button>
+          <a class="btn secondary" href="{{ url_for('anniversary_rsvp_assistance', event_id=event.id) }}">No email or phone on file</a>
+        </div>
       </form>
-      <details class="anniversary-rsvp-form">
-        <summary><strong>I do not have an email address or phone number on file</strong></summary>
-        <p>Submit your family information for parish verification. This request will not be counted as confirmed until an administrator reviews it.</p>
-        <form method="post" action="{{ url_for('anniversary_rsvp_assistance', event_id=event.id) }}">
-          <input type="hidden" name="csrf" value="{{ csrf() }}">
-          <label for="assistance-name-{{ event.id }}">Your name</label>
-          <input id="assistance-name-{{ event.id }}" name="name" type="text" maxlength="120" autocomplete="name" required>
-          <label for="assistance-household-{{ event.id }}">Parish household or family name</label>
-          <input id="assistance-household-{{ event.id }}" name="household_name" type="text" maxlength="160" required>
-          <label for="assistance-attendees-{{ event.id }}">Family members attending</label>
-          <textarea id="assistance-attendees-{{ event.id }}" name="attendee_names" maxlength="2000" rows="4"
-            placeholder="List each person who plans to attend" required></textarea>
-          <label for="assistance-count-{{ event.id }}">Number attending</label>
-          <input id="assistance-count-{{ event.id }}" name="party_count" type="number" min="1" max="50" value="1" required>
-          <label for="assistance-email-{{ event.id }}">Current email address</label>
-          <input id="assistance-email-{{ event.id }}" name="email" type="email" maxlength="200" autocomplete="email">
-          <label for="assistance-phone-{{ event.id }}">Current phone number</label>
-          <input id="assistance-phone-{{ event.id }}" name="phone" type="tel" maxlength="30" autocomplete="tel">
-          <p class="small">Enter at least one current email address or phone number so the parish can verify your request.</p>
-          <label for="assistance-notes-{{ event.id }}">Notes (optional)</label>
-          <textarea id="assistance-notes-{{ event.id }}" name="notes" maxlength="2000" rows="3"></textarea>
-          <p><button class="btn">Submit for parish verification</button></p>
-        </form>
-      </details>
       {% else %}
       <form method="post" action="{{ url_for('anniversary_rsvp', event_id=event.id) }}" class="anniversary-rsvp-form">
         <input type="hidden" name="csrf" value="{{ csrf() }}">
