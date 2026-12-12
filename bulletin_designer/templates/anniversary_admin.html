@@ -557,7 +557,7 @@
   <input type="hidden" name="action" value="save_event">
   <input type="hidden" name="event_id" value="{{ event.id }}">
   <fieldset>
-    <legend>{{ long_date(event.event_date) }}: {{ event.response_count }} response{{ '' if event.response_count == 1 else 's' }}, {{ event.attendee_count }} attending</legend>
+    <legend>{{ long_date(event.event_date) }}: {{ event.response_count }} confirmed response{{ '' if event.response_count == 1 else 's' }}, {{ event.attendee_count }} attending{% if event.pending_count %}; {{ event.pending_count }} pending verification{% endif %}</legend>
     <label for="date-{{ event.id }}">Date</label>
     <input id="date-{{ event.id }}" name="event_date" type="date" value="{{ event.event_date }}" required>
     <label for="title-{{ event.id }}">Event title (optional)</label>
@@ -603,20 +603,31 @@
 <h2>Submitted RSVPs</h2>
 <table>
   <caption class="small">{{ rsvps|length }} RSVP response{{ '' if rsvps|length == 1 else 's' }}</caption>
-  <thead><tr><th scope="col">Event</th><th scope="col">Name</th><th scope="col">Contact</th><th scope="col">Attending</th><th scope="col">Notes</th><th scope="col">Received</th><th scope="col">Action</th></tr></thead>
+  <thead><tr><th scope="col">Status</th><th scope="col">Event</th><th scope="col">Name</th><th scope="col">Contact</th><th scope="col">Attending</th><th scope="col">Notes</th><th scope="col">Received</th><th scope="col">Action</th></tr></thead>
   <tbody>
   {% for rsvp in rsvps %}
     <tr>
+      <td><strong>{{ rsvp.status|title }}</strong></td>
       <td>{{ long_date(rsvp.event_date) }}{% if rsvp.event_title %}<br>{{ rsvp.event_title }}{% endif %}</td>
-      <td>{{ rsvp.name }}{% if rsvp.family_attendees %}<br><span class="small"><strong>Attending:</strong> {{ rsvp.family_attendees }}</span>{% endif %}</td>
+      <td>{{ rsvp.name }}
+        {% if rsvp.verification_household %}<br><span class="small"><strong>Household:</strong> {{ rsvp.verification_household }}</span>{% endif %}
+        {% if rsvp.verification_attendees %}<br><span class="small"><strong>Submitted attendees:</strong> {{ rsvp.verification_attendees }}</span>{% endif %}
+        {% if rsvp.family_attendees %}<br><span class="small"><strong>Attending:</strong> {{ rsvp.family_attendees }}</span>{% endif %}
+      </td>
       <td>{{ rsvp.contact }}</td>
       <td>{{ rsvp.party_count }}</td>
       <td>{{ rsvp.notes or '—' }}</td>
       <td>{{ rsvp.created[:10] }}</td>
-      <td><form method="post" onsubmit="return confirm('Delete this RSVP?');"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="delete_rsvp"><input type="hidden" name="rsvp_id" value="{{ rsvp.id }}"><button class="btn danger">Delete</button></form></td>
+      <td>
+        {% if rsvp.status == 'pending' %}
+        <form method="post"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="approve_pending_rsvp"><input type="hidden" name="rsvp_id" value="{{ rsvp.id }}"><button class="btn">Approve</button></form>
+        <form method="post" onsubmit="return confirm('Reject this registration request?');"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="reject_pending_rsvp"><input type="hidden" name="rsvp_id" value="{{ rsvp.id }}"><button class="btn danger">Reject</button></form>
+        {% endif %}
+        <form method="post" onsubmit="return confirm('Delete this RSVP?');"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="delete_rsvp"><input type="hidden" name="rsvp_id" value="{{ rsvp.id }}"><button class="btn danger">Delete</button></form>
+      </td>
     </tr>
   {% else %}
-    <tr><td colspan="7">No RSVPs have been submitted yet.</td></tr>
+    <tr><td colspan="8">No RSVPs have been submitted yet.</td></tr>
   {% endfor %}
   </tbody>
 </table>

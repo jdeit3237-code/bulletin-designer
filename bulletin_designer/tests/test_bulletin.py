@@ -199,6 +199,48 @@ def test_anniversary_rsvp_validates_and_is_visible_to_admin(app):
     assert "3 attending" in review.text
 
 
+def test_anniversary_rsvp_without_contact_on_file_requires_admin_approval(app):
+    import sqlite3
+
+    admin = setup_admin(app)
+    admin.post("/admin/anniversary", data={
+        "action": "save_event", "event_id": "1", "event_date": "2027-01-12",
+        "title": "Priority event", "summary": "", "rsvp_open": "1",
+        "published": "1", "rsvp_phase": "registered",
+        "csrf": tok(admin, "/admin/anniversary"),
+    })
+    public = app.test_client()
+    page = public.get("/65th-anniversary/rsvp")
+    assert "I do not have an email address or phone number on file" in page.text
+    submitted = public.post("/65th-anniversary/events/1/rsvp-assistance", data={
+        "name": "Pat Parishioner", "household_name": "Parishioner Family",
+        "attendee_names": "Pat Parishioner\nChris Parishioner", "party_count": "2",
+        "email": "new-contact@example.org", "phone": "", "notes": "No contact was on file.",
+        "csrf": tok(public, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "awaiting parish verification" in submitted.text
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    pending = conn.execute("""SELECT id,status,verification_household,verification_attendees
+        FROM anniversary_rsvps WHERE verification_household<>''""").fetchone()
+    conn.close()
+    assert pending[1:] == ("pending", "Parishioner Family",
+                           "Pat Parishioner\nChris Parishioner")
+
+    review_path = "/65th-anniversary/admin/events"
+    review = admin.get(review_path).text
+    assert "Pending" in review
+    assert "Parishioner Family" in review
+    assert "2 attending" not in review
+    approved = admin.post(review_path, data={
+        "action": "approve_pending_rsvp", "rsvp_id": str(pending[0]),
+        "csrf": tok(admin, review_path),
+    }, follow_redirects=True)
+    assert "approved and added to the confirmed totals" in approved.text
+    assert "1 confirmed response" in approved.text
+    assert "2 attending" in approved.text
+
+
 def test_anniversary_admin_can_revise_and_add_events(app):
     admin = setup_admin(app)
     token = tok(admin, "/admin/anniversary")

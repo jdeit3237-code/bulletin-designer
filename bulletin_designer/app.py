@@ -65,6 +65,7 @@ ROLE_HELP = {
     "anniversary": "Approved anniversary participant: can vote and submit ministry ideas, with no Bulletin access.",
 }
 PUBLIC_PAGES = {"anniversary", "anniversary_rsvp_page", "anniversary_rsvp",
+"anniversary_rsvp_assistance",
                 "anniversary_graphics", "anniversary_history", "anniversary_history_stories",
                 "anniversary_history_stories_import_page",
                 "anniversary_history_photos", "anniversary_history_photos_import_page",
@@ -795,6 +796,13 @@ def create_app(config=None):
             conn.execute("ALTER TABLE anniversary_events ADD COLUMN rsvp_phase TEXT NOT NULL DEFAULT 'public'")
         if "parishioner_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}:
             conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN parishioner_id INTEGER")
+        rsvp_columns = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}
+        if "status" not in rsvp_columns:
+            conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN status TEXT NOT NULL DEFAULT 'approved'")
+        if "verification_household" not in rsvp_columns:
+            conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN verification_household TEXT DEFAULT ''")
+        if "verification_attendees" not in rsvp_columns:
+            conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN verification_attendees TEXT DEFAULT ''")
         if "external_family_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_parishioners)")}:
             conn.execute("ALTER TABLE anniversary_parishioners ADD COLUMN external_family_id TEXT DEFAULT ''")
         if "registered" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_parishioners)")}:
@@ -1026,7 +1034,8 @@ def create_app(config=None):
             return
         if request.endpoint == "anniversary_rsvp_page":
             return redirect(url_for("anniversary"))
-        allowed = {"anniversary", "anniversary_rsvp", "anniversary_family_lookup"}
+        allowed = {"anniversary", "anniversary_rsvp", "anniversary_family_lookup",
+                   "anniversary_rsvp_assistance"}
         if request.endpoint not in allowed:
             abort(404)
 
@@ -2477,6 +2486,7 @@ def create_app(config=None):
         if not email and len(phone) < 7:
             flash("Enter a registered email address or phone number.", "error")
             return redirect(anniversary_rsvp_url(event_id))
+
         conditions, values = [], []
         if email:
             conditions.extend(("p.email=?", "m.email=?"))
@@ -2501,6 +2511,59 @@ def create_app(config=None):
                 verified[str(event_id)] = family["id"]
                 session["anniversary_verified_families"] = verified
                 flash("Family found. Select each registered family member who will attend.", "ok")
+        return redirect(anniversary_rsvp_url(event_id))
+
+    @app.route("/65th-anniversary/events/<int:event_id>/rsvp-assistance", methods=["POST"])
+    def anniversary_rsvp_assistance(event_id):
+        conn = db()
+        event = conn.execute("""SELECT * FROM anniversary_events
+            WHERE id=? AND published=1 AND rsvp_open=1
+            AND rsvp_phase IN ('registered','registered_guests')""", (event_id,)).fetchone()
+        if not event:
+            abort(404)
+        name = request.form.get("name", "").strip()[:120]
+        household = request.form.get("household_name", "").strip()[:160]
+        attendees = request.form.get("attendee_names", "").strip()[:2000]
+        email = request.form.get("email", "").strip().lower()[:200]
+        phone = normalized_anniversary_phone(request.form.get("phone", "").strip())[:20]
+        notes = request.form.get("notes", "").strip()[:2000]
+        try:
+            party_count = int(request.form.get("party_count", "0"))
+        except ValueError:
+            party_count = 0
+        errors = []
+        if len(name) < 2:
+            errors.append("Enter the name of the person submitting this request.")
+        if len(household) < 2:
+            errors.append("Enter the parish household or family name.")
+        if len(attendees) < 2:
+            errors.append("List the family members who plan to attend.")
+        if not email and len(phone) < 7:
+            errors.append("Enter a current email address or phone number where the parish can reach you.")
+        elif email and ("@" not in email or len(email) < 5):
+            errors.append("Enter a valid email address.")
+        if party_count < 1 or party_count > 50:
+            errors.append("Enter the number of registered family members attending.")
+        contact = " / ".join(part for part in (email, phone) if part)
+        if not errors and conn.execute("""SELECT 1 FROM anniversary_rsvps
+                WHERE event_id=? AND status IN ('pending','approved')
+                AND verification_household<>'' AND LOWER(verification_household)=LOWER(?)""",
+                                       (event_id, household)).fetchone():
+            errors.append("A registration request for this household is already pending or approved. Contact the parish office to make a change.")
+        if errors:
+            for message in errors:
+                flash(message, "error")
+            return redirect(anniversary_rsvp_url(event_id))
+        conn.execute("""INSERT INTO anniversary_rsvps
+            (event_id,name,contact,party_count,notes,created,status,
+             verification_household,verification_attendees)
+            VALUES(?,?,?,?,?,?,'pending',?,?)""",
+                     (event_id, name, contact, party_count, notes,
+                      datetime.utcnow().isoformat(timespec="seconds"),
+                      household, attendees))
+        conn.commit()
+        flash("Your registration request was received and is awaiting parish verification. "
+              "The parish will contact you using the information provided.", "ok")
         return redirect(anniversary_rsvp_url(event_id))
 
     @app.route("/65th-anniversary/graphics")
@@ -7361,6 +7424,7 @@ def create_app(config=None):
                     "approve_anniversary_user": "users",
                     "deactivate_anniversary_user": "users", "delete_anniversary_user": "users",
                     "add_event": "events", "save_event": "events", "delete_rsvp": "events",
+                    "approve_pending_rsvp": "events", "reject_pending_rsvp": "events",
                 }.get(action, "overview")
             admin_actions = ("rsvp_only_mode", "add_concept", "save_concept", "delete_concept", "results_visibility", "add_team",
                              "import_history_photos", "save_history_photo", "delete_history_photo",
@@ -7428,6 +7492,16 @@ def create_app(config=None):
                 conn.execute("DELETE FROM anniversary_rsvps WHERE id=?", (rsvp_id,))
                 conn.commit()
                 flash("RSVP deleted.", "ok")
+            elif action in ("approve_pending_rsvp", "reject_pending_rsvp"):
+                rsvp_id = int(request.form.get("rsvp_id", 0))
+                status = "approved" if action == "approve_pending_rsvp" else "rejected"
+                cursor = conn.execute("""UPDATE anniversary_rsvps SET status=?
+                    WHERE id=? AND status='pending'""", (status, rsvp_id))
+                if not cursor.rowcount:
+                    abort(404)
+                conn.commit()
+                flash("Pending RSVP approved and added to the confirmed totals."
+                      if status == "approved" else "Pending RSVP rejected.", "ok")
             elif action == "add_concept":
                 f = request.files.get("concept_image")
                 title = request.form.get("title", "").strip()[:120]
@@ -8325,7 +8399,9 @@ def create_app(config=None):
             return redirect(url_for("anniversary_admin", section=admin_section))
 
         events = conn.execute("""SELECT e.*,
-            COUNT(r.id) AS response_count, COALESCE(SUM(r.party_count),0) AS attendee_count
+            COUNT(CASE WHEN r.status='approved' THEN 1 END) AS response_count,
+            COALESCE(SUM(CASE WHEN r.status='approved' THEN r.party_count ELSE 0 END),0) AS attendee_count,
+            COUNT(CASE WHEN r.status='pending' THEN 1 END) AS pending_count
             FROM anniversary_events e LEFT JOIN anniversary_rsvps r ON r.event_id=e.id
             GROUP BY e.id ORDER BY e.event_date, e.position, e.id""").fetchall()
         rsvps = conn.execute("""SELECT r.*, e.event_date, e.title AS event_title
