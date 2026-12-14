@@ -943,14 +943,21 @@ def test_icloud_history_worker_updates_status_during_photo_transaction(app, monk
 
     album_url = "https://www.icloud.com/sharedalbum/#D2testAlbumToken"
     image_bytes = _card(800, 600, "navy").getvalue()
-    photo = {
+    photos = [{
         "photoGuid": "transaction-photo", "batchGuid": "transaction-batch",
         "caption": "First Communion", "dateCreated": "2026-05-03T14:00:00Z",
         "batchDateCreated": "2026-05-03T15:00:00Z",
         "derivatives": {
             "large": {"checksum": "transaction-check", "width": "1600", "height": "1200"},
         },
-    }
+    }, {
+        "photoGuid": "transaction-photo-2", "batchGuid": "transaction-batch-2",
+        "caption": "First Communion", "dateCreated": "2026-05-03T13:00:00Z",
+        "batchDateCreated": "2026-05-03T14:00:00Z",
+        "derivatives": {
+            "large": {"checksum": "transaction-check-2", "width": "1600", "height": "1200"},
+        },
+    }]
 
     class FakeResponse(io.BytesIO):
         def __enter__(self):
@@ -962,15 +969,26 @@ def test_icloud_history_worker_updates_status_during_photo_transaction(app, monk
     def fake_urlopen(req, timeout=0):
         url = req.full_url if hasattr(req, "full_url") else req
         if url.endswith("/webstream"):
-            return FakeResponse(json.dumps({"photos": [photo]}).encode())
+            return FakeResponse(json.dumps({"photos": photos}).encode())
         if url.endswith("/webasseturls"):
             return FakeResponse(json.dumps({
                 "locations": {"images.example": {"scheme": "https"}},
-                "items": {"transaction-check": {
-                    "url_location": "images.example", "url_path": "/transaction.jpg",
-                }},
+                "items": {
+                    "transaction-check": {
+                        "url_location": "images.example", "url_path": "/transaction.jpg",
+                    },
+                    "transaction-check-2": {
+                        "url_location": "images.example", "url_path": "/transaction-2.jpg",
+                    },
+                },
             }).encode())
         if url == "https://images.example/transaction.jpg":
+            return FakeResponse(image_bytes)
+        if url == "https://images.example/transaction-2.jpg":
+            probe = sqlite3.connect(app.config["DATABASE"], timeout=0.1)
+            probe.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('icloud_lock_probe','ok')")
+            probe.commit()
+            probe.close()
             return FakeResponse(image_bytes)
         raise AssertionError(f"Unexpected URL: {url}")
 
@@ -993,7 +1011,7 @@ def test_icloud_history_worker_updates_status_during_photo_transaction(app, monk
     status = json.loads(sqlite3.connect(app.config["DATABASE"]).execute(
         "SELECT v FROM meta WHERE k='anniversary_icloud_sync_status'").fetchone()[0])
     assert status["state"] == "complete"
-    assert status["added"] == 1
+    assert status["added"] == 2
 
 
 def test_new_history_category_assigns_matching_imported_captions(app):

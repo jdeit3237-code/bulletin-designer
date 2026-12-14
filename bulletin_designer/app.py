@@ -7459,6 +7459,7 @@ def create_app(config=None):
                                        photo["photoGuid"], album_url,
                                        photo.get("batchGuid", "")))
             except sqlite3.IntegrityError:
+                conn.rollback()
                 try:
                     os.remove(os.path.join(app.config["UPLOAD_DIR"], filename))
                 except OSError:
@@ -7468,6 +7469,7 @@ def create_app(config=None):
             conn.executemany("""INSERT OR IGNORE INTO anniversary_history_photo_sections
                 (photo_id,section_id) VALUES(?,?)""",
                              ((cursor.lastrowid, category_id) for category_id in category_ids))
+            conn.commit()
             position += 1
             added += 1
         if progress_callback:
