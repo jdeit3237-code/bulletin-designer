@@ -2868,10 +2868,11 @@ def create_app(config=None):
         sections = conn.execute("""SELECT s.*,
             (SELECT COUNT(*) FROM anniversary_history_photo_sections ps
              JOIN anniversary_history_photos p ON p.id=ps.photo_id
-             WHERE ps.section_id=s.id AND p.published=1) AS photo_count
+             WHERE ps.section_id=s.id AND (p.published=1 OR ?=1)) AS photo_count
             FROM anniversary_history_sections s
             WHERE s.active=1 OR ?=1 ORDER BY s.position, s.name, s.id""",
-                                (1 if g.user and g.user["role"] == "admin" else 0,)).fetchall()
+                                (1 if manage and g.user and g.user["role"] == "admin" else 0,
+                                 1 if g.user and g.user["role"] == "admin" else 0)).fetchall()
         current_icloud_sync_status = icloud_sync_status()
         return render_template("anniversary_history_photos.html", photos=photos, sections=sections,
                                q=q, section=section, sort=sort, favorites_only=favorites_only,

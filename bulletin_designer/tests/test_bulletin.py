@@ -693,6 +693,7 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
     assert "Wedding anniversaries" in result.text
     assert "First Communion" in result.text
     assert "Advent wreath lighting" in result.text
+    assert "Advent (1)" in result.text
     assert "Sunday Mass" not in result.text
     newest = admin.get(photos_import_page + "?sort=date_desc").text
     assert newest.index("October 2026 birthdays") < newest.index("Wedding anniversaries")
