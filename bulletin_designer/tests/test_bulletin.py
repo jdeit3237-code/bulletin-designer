@@ -636,6 +636,11 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
          "batchDateCreated": "2026-04-05T15:00:00Z",
          "contributorFullName": "Parish Photographer",
          "derivatives": {"large": {"checksum": "other-check", "width": "1600", "height": "1200"}}},
+        {"photoGuid": "advent-1", "batchGuid": "advent-batch",
+         "caption": "Advent wreath lighting", "dateCreated": "2026-11-29T14:00:00Z",
+         "batchDateCreated": "2026-11-29T15:00:00Z",
+         "contributorFullName": "Parish Photographer",
+         "derivatives": {"large": {"checksum": "advent-check", "width": "1600", "height": "1200"}}},
     ]
     checksums = {
         photo["photoGuid"]: next(iter(photo["derivatives"].values()))["checksum"]
@@ -674,16 +679,20 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
     photos_import_page = photos_page + "/import"
     page = admin.get(photos_import_page)
     assert "Start iCloud import" in page.text
+    admin.post("/65th-anniversary/history/sections", data={
+        "action": "add", "name": "Advent", "csrf": tok(admin, photos_import_page),
+    })
     result = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
         "album_url": album_url, "limit": "10", "csrf": tok(admin, photos_import_page),
     }, follow_redirects=True)
-    assert "iCloud sync added 4 new private photo drafts" in result.text
+    assert "iCloud sync added 5 new private photo drafts" in result.text
     assert 'class="photo-zoom history-photo-zoom"' in result.text
     assert "Open full size" in result.text
     assert "Photo origin: iCloud Shared Album" in result.text
     assert "October 2026 birthdays" in result.text
     assert "Wedding anniversaries" in result.text
     assert "First Communion" in result.text
+    assert "Advent wreath lighting" in result.text
     assert "Sunday Mass" not in result.text
     newest = admin.get(photos_import_page + "?sort=date_desc").text
     assert newest.index("October 2026 birthdays") < newest.index("Wedding anniversaries")
@@ -700,10 +709,16 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
         JOIN anniversary_history_photo_sections ps ON ps.photo_id=p.id
         JOIN anniversary_history_sections s ON s.id=ps.section_id
         WHERE p.source_id='birthday-2'""").fetchall()
+    advent_categories = conn.execute("""SELECT s.name
+        FROM anniversary_history_photos p
+        JOIN anniversary_history_photo_sections ps ON ps.photo_id=p.id
+        JOIN anniversary_history_sections s ON s.id=ps.section_id
+        WHERE p.source_id='advent-1'""").fetchall()
     conn.close()
-    assert len(imported) == 4
+    assert len(imported) == 5
     assert all(row[4] == 0 for row in imported)
     assert [row[0] for row in birthday_categories] == ["Birthdays"]
+    assert [row[0] for row in advent_categories] == ["Advent"]
     assert next(row for row in imported if row[0] == "birthday-2")[2] == "October 2026 birthdays"
     assert next(row for row in imported if row[0] == "birthday-1")[3] == "2026-10-04"
     assert app.test_client().get(photos_page).text.count("October 2026 birthdays") == 0
@@ -721,7 +736,7 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
     bulk_rows = conn.execute("""SELECT published,alt FROM anniversary_history_photos
         WHERE id IN (?,?) ORDER BY id""", selected_ids).fetchall()
     conn.close()
-    assert bulk_rows == [(1, "October 2026 birthdays"), (1, "October 2026 birthdays")]
+    assert bulk_rows == [(1, "Advent wreath lighting"), (1, "October 2026 birthdays")]
     single_download = app.test_client().get(
         f"/65th-anniversary/history/photos/{selected_ids[0]}?download=1")
     assert single_download.status_code == 200
@@ -741,7 +756,7 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
     assert "iCloud sync added 0 new private photo drafts" in duplicate.text
     conn = sqlite3.connect(app.config["DATABASE"])
     assert conn.execute("""SELECT COUNT(*) FROM anniversary_history_photos
-        WHERE uploaded_by='icloud-sync'""").fetchone()[0] == 4
+        WHERE uploaded_by='icloud-sync'""").fetchone()[0] == 5
     delete_rows = conn.execute("""SELECT id,filename FROM anniversary_history_photos
         WHERE uploaded_by='icloud-sync' ORDER BY id LIMIT 2""").fetchall()
     conn.close()
@@ -752,7 +767,7 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
     assert "Deleted 2 selected photos" in deleted.text
     conn = sqlite3.connect(app.config["DATABASE"])
     assert conn.execute("""SELECT COUNT(*) FROM anniversary_history_photos
-        WHERE uploaded_by='icloud-sync'""").fetchone()[0] == 2
+        WHERE uploaded_by='icloud-sync'""").fetchone()[0] == 3
     conn.close()
     assert all(not os.path.exists(os.path.join(app.config["UPLOAD_DIR"], row[1]))
                for row in delete_rows)

@@ -7308,25 +7308,36 @@ def create_app(config=None):
             redirected_url = f"{redirected.scheme}://{host}{redirected.path}"
             return icloud_request_json(redirected_url, payload, timeout)
 
-    def icloud_photo_categories(caption):
-        text = (caption or "").casefold()
-        categories = []
-        if re.search(r"\bbirthdays?\b", text):
-            categories.append("Birthdays")
-        if re.search(r"\banniversar(?:y|ies)\b", text):
-            categories.append("Anniversaries")
-        if re.search(r"\bcommunion\b", text):
-            categories.append("Communion")
-        if re.search(r"\bconfirmation\b", text):
-            categories.append("Confirmation")
-        return categories
+    def history_category_pattern(category_name):
+        builtins = {
+            "birthdays": r"\bbirthdays?\b",
+            "anniversaries": r"\banniversar(?:y|ies)\b",
+            "communion": r"\bcommunion\b",
+            "confirmation": r"\bconfirmation\b",
+        }
+        name = (category_name or "").strip()
+        if name.casefold() in builtins:
+            return re.compile(builtins[name.casefold()], re.IGNORECASE)
+        words = re.findall(r"\w+", name, flags=re.UNICODE)
+        if not words:
+            return None
+        phrase = r"\W+".join(re.escape(word) for word in words)
+        return re.compile(rf"(?<!\w){phrase}(?!\w)", re.IGNORECASE)
+
+    def icloud_photo_categories(caption, category_names=None):
+        names = category_names or ("Birthdays", "Anniversaries", "Communion", "Confirmation")
+        text = caption or ""
+        matched = []
+        for name in names:
+            pattern = history_category_pattern(name)
+            if pattern and pattern.search(text):
+                matched.append(name)
+        return matched
 
     def assign_imported_photos_to_category(section_id, category_name):
-        words = re.findall(r"\w+", category_name, flags=re.UNICODE)
-        if not words:
+        pattern = history_category_pattern(category_name)
+        if not pattern:
             return 0
-        phrase = r"\W+".join(re.escape(word) for word in words)
-        pattern = re.compile(rf"(?<!\w){phrase}(?!\w)", re.IGNORECASE)
         rows = db().execute("""SELECT id,title,caption FROM anniversary_history_photos
             WHERE uploaded_by='icloud-sync'""").fetchall()
         photo_ids = [
@@ -7359,6 +7370,9 @@ def create_app(config=None):
         section_rows = conn.execute("""SELECT id,name FROM anniversary_history_sections
             WHERE active=1""").fetchall()
         section_ids = {row["name"]: row["id"] for row in section_rows}
+        for row in section_rows:
+            assign_imported_photos_to_category(row["id"], row["name"])
+        conn.commit()
         existing_ids = {row["source_id"] for row in conn.execute(
             """SELECT source_id FROM anniversary_history_photos WHERE source_id<>''""")}
         candidates = []
@@ -7374,7 +7388,7 @@ def create_app(config=None):
                 continue
             caption = (photo.get("caption") or
                        batch_captions.get(photo.get("batchGuid", ""), "")).strip()
-            categories = icloud_photo_categories(caption)
+            categories = icloud_photo_categories(caption, section_ids)
             if not categories and not include_unorganized:
                 unmatched += 1
                 continue
