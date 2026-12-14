@@ -4,7 +4,7 @@ import os
 import re
 import sys
 import zipfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -759,12 +759,18 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
 
 
 def test_anniversary_icloud_sync_starts_background_job_without_waiting(app, monkeypatch):
+    import subprocess
+
     launched = {}
 
     class Process:
         def __init__(self, command, **options):
             launched["command"] = command
             launched["options"] = options
+
+        def wait(self, timeout):
+            launched["startup_timeout"] = timeout
+            raise subprocess.TimeoutExpired(launched["command"], timeout)
 
     monkeypatch.setattr("bulletin_designer.app.subprocess.Popen", Process)
     admin = setup_admin(app)
@@ -777,8 +783,12 @@ def test_anniversary_icloud_sync_starts_background_job_without_waiting(app, monk
     }, follow_redirects=True)
     assert "iCloud import started in the background for up to 100 new photos" in response.text
     assert launched["command"][-3:] == ["--limit", "100", "--include-unorganized"]
+    assert launched["command"][0].endswith("python")
+    assert "--job-id" in launched["command"]
+    assert launched["startup_timeout"] == app.config["ICLOUD_SYNC_STARTUP_TIMEOUT"]
     status = admin.get("/65th-anniversary/history/photos/icloud-status").get_json()
     assert status["state"] == "queued"
+    assert status["job_id"]
     assert status["limit"] == 100
     assert status["include_unorganized"] is True
     duplicate = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
@@ -787,6 +797,176 @@ def test_anniversary_icloud_sync_starts_background_job_without_waiting(app, monk
         "csrf": tok(admin, import_page),
     }, follow_redirects=True)
     assert "An iCloud import is already running" in duplicate.text
+
+
+def test_anniversary_icloud_sync_uses_virtualenv_python_under_uwsgi(app, monkeypatch, tmp_path):
+    import subprocess
+
+    virtualenv = tmp_path / "venv"
+    python = virtualenv / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/sh\n")
+    python.chmod(0o755)
+    monkeypatch.setenv("VIRTUAL_ENV", str(virtualenv))
+    monkeypatch.setattr("bulletin_designer.app.sys.executable", "/usr/local/bin/uwsgi")
+    launched = {}
+
+    class Process:
+        def __init__(self, command, **_options):
+            launched["command"] = command
+
+        def wait(self, timeout):
+            raise subprocess.TimeoutExpired(launched["command"], timeout)
+
+    monkeypatch.setattr("bulletin_designer.app.subprocess.Popen", Process)
+    admin = setup_admin(app)
+    import_page = "/65th-anniversary/history/photos/import"
+    response = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": "https://www.icloud.com/sharedalbum/#D2testAlbumToken",
+        "limit": "10",
+        "csrf": tok(admin, import_page),
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    assert launched["command"][0] == str(python)
+
+
+def test_anniversary_icloud_sync_reports_worker_startup_failure(app, monkeypatch):
+    class Process:
+        def __init__(self, command, **_options):
+            self.command = command
+
+        def wait(self, timeout):
+            return 2
+
+    monkeypatch.setattr("bulletin_designer.app.subprocess.Popen", Process)
+    admin = setup_admin(app)
+    import_page = "/65th-anniversary/history/photos/import"
+    response = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": "https://www.icloud.com/sharedalbum/#D2testAlbumToken",
+        "limit": "10",
+        "csrf": tok(admin, import_page),
+    }, follow_redirects=True)
+    assert "worker exited before it started" in response.text
+    assert "Last import failed:" in response.text
+    status = admin.get("/65th-anniversary/history/photos/icloud-status").get_json()
+    assert status["state"] == "error"
+    assert "status 2" in status["message"]
+    assert 'id="icloud-sync-start" class="btn" disabled' not in response.text
+
+
+def test_anniversary_icloud_sync_recovers_stale_job_and_can_retry(app, monkeypatch):
+    import sqlite3
+    import subprocess
+
+    app.config["ICLOUD_SYNC_QUEUED_TIMEOUT"] = 1
+    stale_started = (datetime.utcnow() - timedelta(minutes=5)).isoformat(timespec="seconds")
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+        ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps({
+            "state": "queued", "job_id": "stale-job", "started": stale_started,
+            "updated": stale_started, "limit": 100,
+        }),))
+    conn.commit()
+    conn.close()
+    admin = setup_admin(app)
+    import_page = "/65th-anniversary/history/photos/import"
+    page = admin.get(import_page)
+    assert "Last import failed: The background import did not start. Please try again." in page.text
+    assert 'id="icloud-sync-start" class="btn" disabled' not in page.text
+    app.config["ICLOUD_SYNC_QUEUED_TIMEOUT"] = 120
+
+    class Process:
+        def __init__(self, command, **_options):
+            self.command = command
+
+        def wait(self, timeout):
+            raise subprocess.TimeoutExpired(self.command, timeout)
+
+    monkeypatch.setattr("bulletin_designer.app.subprocess.Popen", Process)
+    retried = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": "https://www.icloud.com/sharedalbum/#D2testAlbumToken",
+        "limit": "25",
+        "csrf": tok(admin, import_page),
+    }, follow_redirects=True)
+    assert "iCloud import started in the background for up to 25 new photos" in retried.text
+    status = admin.get("/65th-anniversary/history/photos/icloud-status").get_json()
+    assert status["state"] == "queued"
+    assert status["job_id"] != "stale-job"
+
+
+def test_reset_icloud_history_sync_command_clears_stuck_status(app):
+    import sqlite3
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+        ON CONFLICT(k) DO UPDATE SET v=excluded.v""",
+                 (json.dumps({"state": "queued", "job_id": "stuck"}),))
+    conn.commit()
+    conn.close()
+    result = app.test_cli_runner().invoke(args=["reset-icloud-history-sync"])
+    assert result.exit_code == 0
+    assert "now idle" in result.output
+    status = json.loads(sqlite3.connect(app.config["DATABASE"]).execute(
+        "SELECT v FROM meta WHERE k='anniversary_icloud_sync_status'").fetchone()[0])
+    assert status["state"] == "idle"
+
+
+def test_icloud_history_worker_does_not_run_after_job_is_replaced(app, monkeypatch):
+    import sqlite3
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.executemany("""INSERT INTO meta(k,v) VALUES(?,?)
+        ON CONFLICT(k) DO UPDATE SET v=excluded.v""", [
+            ("anniversary_icloud_album", "https://www.icloud.com/sharedalbum/#D2testAlbumToken"),
+            ("anniversary_icloud_sync_status", json.dumps({
+                "state": "queued", "job_id": "new-job",
+                "started": datetime.utcnow().isoformat(timespec="seconds"),
+            })),
+        ])
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr("bulletin_designer.app.urllib.request.urlopen",
+                        lambda *_args, **_kwargs: pytest.fail("Superseded worker accessed iCloud"))
+    result = app.test_cli_runner().invoke(args=[
+        "sync-icloud-history", "--job-id", "old-job", "--limit", "10",
+    ])
+    assert result.exit_code == 0
+    assert "no longer active" in result.output
+    status = json.loads(sqlite3.connect(app.config["DATABASE"]).execute(
+        "SELECT v FROM meta WHERE k='anniversary_icloud_sync_status'").fetchone()[0])
+    assert status["job_id"] == "new-job"
+    assert status["state"] == "queued"
+
+
+def test_new_history_category_assigns_matching_imported_captions(app):
+    import sqlite3
+
+    admin = setup_admin(app)
+    created = datetime.utcnow().isoformat(timespec="seconds")
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.executemany("""INSERT INTO anniversary_history_photos
+        (filename,title,caption,published,position,uploaded_by,created,source_id)
+        VALUES(?,?,?,0,?,'icloud-sync',?,?)""", [
+            ("choir.jpg", "Christmas concert", "The youth choir sang at Mass.", 1, created, "icloud-choir"),
+            ("choirboys.jpg", "Choirboys reunion", "An unrelated reunion.", 2, created, "icloud-choirboys"),
+        ])
+    conn.execute("""INSERT INTO anniversary_history_photos
+        (filename,title,caption,published,position,uploaded_by,created)
+        VALUES('manual.jpg','Choir rehearsal','Choir practice',0,3,'admin',?)""", (created,))
+    conn.commit()
+    conn.close()
+    import_page = "/65th-anniversary/history/photos/import"
+    response = admin.post("/65th-anniversary/history/sections", data={
+        "action": "add", "name": "Choir", "csrf": tok(admin, import_page),
+    }, follow_redirects=True)
+    assert "Assigned 1 existing imported photo whose title or caption matched" in response.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assigned = conn.execute("""SELECT p.filename FROM anniversary_history_photos p
+        JOIN anniversary_history_photo_sections ps ON ps.photo_id=p.id
+        JOIN anniversary_history_sections s ON s.id=ps.section_id
+        WHERE s.name='Choir' ORDER BY p.filename""").fetchall()
+    conn.close()
+    assert assigned == [("choir.jpg",)]
 
 
 def test_anniversary_ranked_voting_is_private_until_admin_publishes(app):
