@@ -938,6 +938,64 @@ def test_icloud_history_worker_does_not_run_after_job_is_replaced(app, monkeypat
     assert status["state"] == "queued"
 
 
+def test_icloud_history_worker_updates_status_during_photo_transaction(app, monkeypatch):
+    import sqlite3
+
+    album_url = "https://www.icloud.com/sharedalbum/#D2testAlbumToken"
+    image_bytes = _card(800, 600, "navy").getvalue()
+    photo = {
+        "photoGuid": "transaction-photo", "batchGuid": "transaction-batch",
+        "caption": "First Communion", "dateCreated": "2026-05-03T14:00:00Z",
+        "batchDateCreated": "2026-05-03T15:00:00Z",
+        "derivatives": {
+            "large": {"checksum": "transaction-check", "width": "1600", "height": "1200"},
+        },
+    }
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        url = req.full_url if hasattr(req, "full_url") else req
+        if url.endswith("/webstream"):
+            return FakeResponse(json.dumps({"photos": [photo]}).encode())
+        if url.endswith("/webasseturls"):
+            return FakeResponse(json.dumps({
+                "locations": {"images.example": {"scheme": "https"}},
+                "items": {"transaction-check": {
+                    "url_location": "images.example", "url_path": "/transaction.jpg",
+                }},
+            }).encode())
+        if url == "https://images.example/transaction.jpg":
+            return FakeResponse(image_bytes)
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr("bulletin_designer.app.urllib.request.urlopen", fake_urlopen)
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.executemany("""INSERT INTO meta(k,v) VALUES(?,?)
+        ON CONFLICT(k) DO UPDATE SET v=excluded.v""", [
+            ("anniversary_icloud_album", album_url),
+            ("anniversary_icloud_sync_status", json.dumps({
+                "state": "queued", "job_id": "transaction-job",
+                "started": datetime.utcnow().isoformat(timespec="seconds"),
+            })),
+        ])
+    conn.commit()
+    conn.close()
+    result = app.test_cli_runner().invoke(args=[
+        "sync-icloud-history", "--job-id", "transaction-job", "--limit", "10",
+    ])
+    assert result.exit_code == 0, result.output
+    status = json.loads(sqlite3.connect(app.config["DATABASE"]).execute(
+        "SELECT v FROM meta WHERE k='anniversary_icloud_sync_status'").fetchone()[0])
+    assert status["state"] == "complete"
+    assert status["added"] == 1
+
+
 def test_new_history_category_assigns_matching_imported_captions(app):
     import sqlite3
 

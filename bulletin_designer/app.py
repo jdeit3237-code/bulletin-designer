@@ -7478,7 +7478,8 @@ def create_app(config=None):
     def set_icloud_sync_status(status, expected_job_id=None):
         conn = db()
         if expected_job_id:
-            conn.execute("BEGIN IMMEDIATE")
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             current = icloud_sync_status(False)
             if current.get("job_id") != expected_job_id:
                 conn.rollback()
