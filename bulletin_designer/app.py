@@ -2882,7 +2882,7 @@ def create_app(config=None):
         conn = db()
         q = request.args.get("q", "").strip()[:200]
         section = request.args.get("section", "").strip()
-        sort = request.args.get("sort", "display")
+        sort = request.args.get("sort", "recent" if manage else "display")
         sort_orders = {
             "display": "p.published DESC, p.position, p.photo_date, p.id",
             "date_desc": """p.published DESC,
@@ -2897,6 +2897,17 @@ def create_app(config=None):
                 section_names COLLATE NOCASE, p.photo_date, p.id""",
             "title": "p.published DESC, p.title COLLATE NOCASE, p.photo_date, p.id",
         }
+        if manage:
+            sort_orders.update({
+                "date_desc": """CASE WHEN COALESCE(p.photo_date,'')='' THEN 1 ELSE 0 END,
+                    p.photo_date DESC, p.id DESC""",
+                "date_asc": """CASE WHEN COALESCE(p.photo_date,'')='' THEN 1 ELSE 0 END,
+                    p.photo_date, p.id""",
+                "recent": "p.created DESC, p.id DESC",
+                "category": """CASE WHEN COALESCE(section_names,'')='' THEN 1 ELSE 0 END,
+                    section_names COLLATE NOCASE, p.photo_date, p.id""",
+                "title": "p.title COLLATE NOCASE, p.photo_date, p.id",
+            })
         if sort not in sort_orders:
             sort = "display"
         favorites_only = request.args.get("favorites") == "1"

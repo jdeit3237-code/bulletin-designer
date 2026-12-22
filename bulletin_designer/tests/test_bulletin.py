@@ -688,6 +688,7 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
     photos_import_page = photos_page + "/import"
     page = admin.get(photos_import_page)
     assert "Start iCloud import" in page.text
+    assert '<option value="recent" selected' in page.text
     admin.post("/65th-anniversary/history/sections", data={
         "action": "add", "name": "Advent", "csrf": tok(admin, photos_import_page),
     })
