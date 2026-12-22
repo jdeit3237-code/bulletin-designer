@@ -652,6 +652,10 @@ def create_app(config=None):
         DATABASE=os.environ.get("BULLETIN_DB", os.path.join(base, "bulletin.db")),
         UPLOAD_DIR=os.environ.get("BULLETIN_UPLOADS", os.path.join(base, "uploads")),
         ICLOUD_SYNC_INLINE=False,
+        ICLOUD_SYNC_PYTHON=os.environ.get("BULLETIN_PYTHON", ""),
+        ICLOUD_SYNC_STARTUP_TIMEOUT=1.0,
+        ICLOUD_SYNC_QUEUED_TIMEOUT=120,
+        ICLOUD_SYNC_RUNNING_TIMEOUT=900,
         MAX_CONTENT_LENGTH=100 * 1024 * 1024,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
@@ -2827,6 +2831,53 @@ def create_app(config=None):
     def anniversary_history_photos_import_page():
         return anniversary_history_photos_page(True)
 
+    def icloud_sync_status(recover_stale=True):
+        conn = db()
+        row = conn.execute("""SELECT v FROM meta
+            WHERE k='anniversary_icloud_sync_status'""").fetchone()
+        try:
+            status = json.loads(row["v"]) if row else {"state": "idle"}
+        except (TypeError, ValueError):
+            status = {"state": "idle"}
+        if not recover_stale or status.get("state") not in {"queued", "running"}:
+            return status
+        try:
+            updated = datetime.fromisoformat(status.get("updated") or status["started"])
+            age = (datetime.utcnow() - updated).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            age = float("inf")
+        timeout = (app.config["ICLOUD_SYNC_QUEUED_TIMEOUT"]
+                   if status.get("state") == "queued"
+                   else app.config["ICLOUD_SYNC_RUNNING_TIMEOUT"])
+        if age <= timeout:
+            return status
+        previous_state = status.get("state")
+        status.update({
+            "state": "error",
+            "finished": datetime.utcnow().isoformat(timespec="seconds"),
+            "message": ("The background import did not start. Please try again."
+                        if previous_state == "queued" else
+                        "The background import stopped reporting progress. Please try again."),
+        })
+        conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+            ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps(status),))
+        conn.commit()
+        return status
+
+    def icloud_sync_python():
+        candidates = [
+            app.config.get("ICLOUD_SYNC_PYTHON"),
+            os.path.join(os.environ.get("VIRTUAL_ENV", ""), "bin", "python"),
+            os.path.join(sys.prefix, "bin", "python"),
+            sys.executable,
+            shutil.which("python3"),
+        ]
+        for candidate in candidates:
+            if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                if os.path.basename(candidate).lower().startswith("python"):
+                    return candidate
+        raise OSError("Could not find the Python interpreter for the iCloud import worker.")
+
     def anniversary_history_photos_page(manage):
         conn = db()
         q = request.args.get("q", "").strip()[:200]
@@ -2891,20 +2942,16 @@ def create_app(config=None):
         sections = conn.execute("""SELECT s.*,
             (SELECT COUNT(*) FROM anniversary_history_photo_sections ps
              JOIN anniversary_history_photos p ON p.id=ps.photo_id
-             WHERE ps.section_id=s.id AND p.published=1) AS photo_count
+             WHERE ps.section_id=s.id AND (p.published=1 OR ?=1)) AS photo_count
             FROM anniversary_history_sections s
             WHERE s.active=1 OR ?=1 ORDER BY s.position, s.name, s.id""",
-                                (1 if g.user and g.user["role"] == "admin" else 0,)).fetchall()
-        sync_row = conn.execute("""SELECT v FROM meta
-            WHERE k='anniversary_icloud_sync_status'""").fetchone()
-        try:
-            icloud_sync_status = json.loads(sync_row["v"]) if sync_row else {}
-        except (TypeError, ValueError):
-            icloud_sync_status = {}
+                                (1 if manage and g.user and g.user["role"] == "admin" else 0,
+                                 1 if g.user and g.user["role"] == "admin" else 0)).fetchall()
+        current_icloud_sync_status = icloud_sync_status()
         return render_template("anniversary_history_photos.html", photos=photos, sections=sections,
                                q=q, section=section, sort=sort, favorites_only=favorites_only,
                                manage=manage,
-                               icloud_sync_status=icloud_sync_status,
+                               icloud_sync_status=current_icloud_sync_status,
                                icloud_album=(conn.execute("""SELECT v FROM meta
                                    WHERE k='anniversary_icloud_album'""").fetchone() or {"v": ""})["v"])
 
@@ -2981,38 +3028,22 @@ def create_app(config=None):
         conn.commit()
         if not app.config["ICLOUD_SYNC_INLINE"]:
             conn.execute("BEGIN IMMEDIATE")
-            status_row = conn.execute("""SELECT v FROM meta
-                WHERE k='anniversary_icloud_sync_status'""").fetchone()
-            try:
-                status = json.loads(status_row["v"]) if status_row else {}
-            except (TypeError, ValueError):
-                status = {}
-            active = status.get("state") in {"queued", "running"}
-            if active:
-                try:
-                    active_since = datetime.fromisoformat(status["started"])
-                    active = datetime.utcnow() - active_since < timedelta(hours=6)
-                except (KeyError, TypeError, ValueError):
-                    active = False
-            if active:
+            status = icloud_sync_status()
+            if status.get("state") in {"queued", "running"}:
                 conn.commit()
                 flash("An iCloud import is already running. Its status appears below.", "error")
                 return redirect(url_for("anniversary_history_photos_import_page"))
+            job_id = uuid.uuid4().hex
+            started = datetime.utcnow().isoformat(timespec="seconds")
             queued = {
-                "state": "queued",
-                "started": datetime.utcnow().isoformat(timespec="seconds"),
+                "state": "queued", "job_id": job_id,
+                "started": started, "updated": started,
                 "limit": limit,
                 "include_unorganized": bool(request.form.get("include_unorganized")),
             }
             conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
                 ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps(queued),))
             conn.commit()
-            command = [
-                sys.executable, "-m", "flask", "--app", "bulletin_designer.app",
-                "sync-icloud-history", "--limit", str(limit),
-            ]
-            if queued["include_unorganized"]:
-                command.append("--include-unorganized")
             environment = os.environ.copy()
             environment.update({
                 "BULLETIN_DB": app.config["DATABASE"],
@@ -3021,22 +3052,49 @@ def create_app(config=None):
             })
             log_path = os.path.join(app.config["UPLOAD_DIR"], "icloud-history-sync.log")
             try:
+                command = [
+                    icloud_sync_python(), "-m", "flask", "--app", "bulletin_designer.app",
+                    "sync-icloud-history", "--job-id", job_id, "--limit", str(limit),
+                ]
+                if queued["include_unorganized"]:
+                    command.append("--include-unorganized")
                 with open(log_path, "ab") as log_file:
-                    subprocess.Popen(
+                    process = subprocess.Popen(
                         command, cwd=os.path.dirname(app.root_path), env=environment,
                         stdin=subprocess.DEVNULL, stdout=log_file, stderr=subprocess.STDOUT,
                         start_new_session=True, close_fds=True)
+                try:
+                    return_code = process.wait(timeout=app.config["ICLOUD_SYNC_STARTUP_TIMEOUT"])
+                except subprocess.TimeoutExpired:
+                    return_code = None
             except OSError as exc:
                 app.logger.exception("Could not start iCloud background import")
-                failed = {"state": "error", "message": str(exc),
-                          "finished": datetime.utcnow().isoformat(timespec="seconds")}
+                failed = {
+                    **queued, "state": "error", "message": str(exc),
+                    "finished": datetime.utcnow().isoformat(timespec="seconds"),
+                }
                 conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
                     ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps(failed),))
                 conn.commit()
                 flash("The iCloud import could not be started.", "error")
             else:
-                flash(f"iCloud import started in the background for up to {limit} new photos. "
-                      "You can leave this page while it runs.", "ok")
+                current = icloud_sync_status(False)
+                if (return_code is not None and current.get("job_id") == job_id and
+                        current.get("state") == "queued"):
+                    current.update({
+                        "state": "error",
+                        "finished": datetime.utcnow().isoformat(timespec="seconds"),
+                        "message": (f"The background import exited before starting "
+                                    f"(status {return_code}). Check {log_path}."),
+                    })
+                    conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+                        ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps(current),))
+                    conn.commit()
+                    flash("The iCloud import worker exited before it started. "
+                          "Check the import log and try again.", "error")
+                else:
+                    flash(f"iCloud import started in the background for up to {limit} new photos. "
+                          "You can leave this page while it runs.", "ok")
             return redirect(url_for("anniversary_history_photos_import_page"))
         try:
             result = sync_icloud_history_photos(
@@ -3055,13 +3113,7 @@ def create_app(config=None):
     @app.route("/65th-anniversary/history/photos/icloud-status")
     @need("admin")
     def anniversary_history_icloud_status():
-        row = db().execute("""SELECT v FROM meta
-            WHERE k='anniversary_icloud_sync_status'""").fetchone()
-        try:
-            status = json.loads(row["v"]) if row else {"state": "idle"}
-        except (TypeError, ValueError):
-            status = {"state": "idle"}
-        return jsonify(status)
+        return jsonify(icloud_sync_status())
 
     @app.route("/65th-anniversary/history/photos/<int:photo_id>/save", methods=["POST"])
     @need_anniversary_area("photos")
@@ -3092,13 +3144,15 @@ def create_app(config=None):
         if is_admin and new_category:
             position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
                 FROM anniversary_history_sections""").fetchone()[0]
-            conn.execute("""INSERT OR IGNORE INTO anniversary_history_sections
+            inserted = conn.execute("""INSERT OR IGNORE INTO anniversary_history_sections
                 (name,description,active,position) VALUES(?,'',1,?)""",
-                         (new_category, position))
+                                    (new_category, position))
             new_row = conn.execute("""SELECT id FROM anniversary_history_sections
                 WHERE name=?""", (new_category,)).fetchone()
             if new_row:
                 section_ids.append(new_row["id"])
+                if inserted.rowcount:
+                    assign_imported_photos_to_category(new_row["id"], new_category)
         section_ids = list(dict.fromkeys(section_ids))
         section_id = section_ids[0] if section_ids else None
         published = 1 if is_admin and request.form.get("published") else 0
@@ -3286,8 +3340,12 @@ def create_app(config=None):
                 position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
                     FROM anniversary_history_sections""").fetchone()[0]
                 try:
-                    conn.execute("""INSERT INTO anniversary_history_sections(name,position)
+                    cursor = conn.execute("""INSERT INTO anniversary_history_sections(name,position)
                         VALUES(?,?)""", (name, position))
+                    assigned = assign_imported_photos_to_category(cursor.lastrowid, name)
+                    flash(f"{name} was created. Assigned {assigned} existing imported "
+                          f"photo{'s' if assigned != 1 else ''} whose title or caption matched.",
+                          "ok")
                 except sqlite3.IntegrityError:
                     flash("A photo section with that name already exists.", "error")
         elif action in ("save", "remove"):
@@ -7326,18 +7384,50 @@ def create_app(config=None):
             redirected_url = f"{redirected.scheme}://{host}{redirected.path}"
             return icloud_request_json(redirected_url, payload, timeout)
 
-    def icloud_photo_categories(caption):
-        text = (caption or "").casefold()
-        categories = []
-        if re.search(r"\bbirthdays?\b", text):
-            categories.append("Birthdays")
-        if re.search(r"\banniversar(?:y|ies)\b", text):
-            categories.append("Anniversaries")
-        if re.search(r"\bcommunion\b", text):
-            categories.append("Communion")
-        if re.search(r"\bconfirmation\b", text):
-            categories.append("Confirmation")
-        return categories
+    def history_category_pattern(category_name):
+        builtins = {
+            "birthdays": r"\bbirthdays?\b",
+            "anniversaries": r"\banniversar(?:y|ies)\b",
+            "communion": r"\bcommunion\b",
+            "confirmation": r"\bconfirmation\b",
+        }
+        name = (category_name or "").strip()
+        if name.casefold() in builtins:
+            return re.compile(builtins[name.casefold()], re.IGNORECASE)
+        words = re.findall(r"\w+", name, flags=re.UNICODE)
+        if not words:
+            return None
+        phrase = r"\W+".join(re.escape(word) for word in words)
+        return re.compile(rf"(?<!\w){phrase}(?!\w)", re.IGNORECASE)
+
+    def icloud_photo_categories(caption, category_names=None):
+        names = category_names or ("Birthdays", "Anniversaries", "Communion", "Confirmation")
+        text = caption or ""
+        matched = []
+        for name in names:
+            pattern = history_category_pattern(name)
+            if pattern and pattern.search(text):
+                matched.append(name)
+        return matched
+
+    def assign_imported_photos_to_category(section_id, category_name):
+        pattern = history_category_pattern(category_name)
+        if not pattern:
+            return 0
+        rows = db().execute("""SELECT id,title,caption FROM anniversary_history_photos
+            WHERE uploaded_by='icloud-sync'""").fetchall()
+        photo_ids = [
+            row["id"] for row in rows
+            if pattern.search(" ".join((row["title"] or "", row["caption"] or "")))
+        ]
+        db().executemany("""INSERT OR IGNORE INTO anniversary_history_photo_sections
+            (photo_id,section_id) VALUES(?,?)""",
+                         ((photo_id, section_id) for photo_id in photo_ids))
+        db().execute("""UPDATE anniversary_history_photos SET section_id=?
+            WHERE section_id IS NULL AND id IN (
+                SELECT photo_id FROM anniversary_history_photo_sections WHERE section_id=?
+            )""", (section_id, section_id))
+        return len(photo_ids)
 
     def sync_icloud_history_photos(album_url, limit=100, include_unorganized=False,
                                    progress_callback=None):
@@ -7356,6 +7446,9 @@ def create_app(config=None):
         section_rows = conn.execute("""SELECT id,name FROM anniversary_history_sections
             WHERE active=1""").fetchall()
         section_ids = {row["name"]: row["id"] for row in section_rows}
+        for row in section_rows:
+            assign_imported_photos_to_category(row["id"], row["name"])
+        conn.commit()
         existing_ids = {row["source_id"] for row in conn.execute(
             """SELECT source_id FROM anniversary_history_photos WHERE source_id<>''""")}
         candidates = []
@@ -7371,7 +7464,7 @@ def create_app(config=None):
                 continue
             caption = (photo.get("caption") or
                        batch_captions.get(photo.get("batchGuid", ""), "")).strip()
-            categories = icloud_photo_categories(caption)
+            categories = icloud_photo_categories(caption, section_ids)
             if not categories and not include_unorganized:
                 unmatched += 1
                 continue
@@ -7456,6 +7549,7 @@ def create_app(config=None):
                                        photo["photoGuid"], album_url,
                                        photo.get("batchGuid", "")))
             except sqlite3.IntegrityError:
+                conn.rollback()
                 try:
                     os.remove(os.path.join(app.config["UPLOAD_DIR"], filename))
                 except OSError:
@@ -7465,6 +7559,7 @@ def create_app(config=None):
             conn.executemany("""INSERT OR IGNORE INTO anniversary_history_photo_sections
                 (photo_id,section_id) VALUES(?,?)""",
                              ((cursor.lastrowid, category_id) for category_id in category_ids))
+            conn.commit()
             position += 1
             added += 1
         if progress_callback:
@@ -7472,49 +7567,84 @@ def create_app(config=None):
         conn.commit()
         return {"added": added, "existing": existing, "unmatched": unmatched}
 
-    def set_icloud_sync_status(status):
+    def set_icloud_sync_status(status, expected_job_id=None):
         conn = db()
+        if expected_job_id:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            current = icloud_sync_status(False)
+            if current.get("job_id") != expected_job_id:
+                conn.rollback()
+                return False
         conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
             ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps(status),))
         conn.commit()
+        return True
 
     @app.cli.command("sync-icloud-history")
     @click.option("--limit", type=click.IntRange(1, 250), default=25, show_default=True)
     @click.option("--include-unorganized", is_flag=True)
-    def sync_icloud_history_command(limit, include_unorganized):
+    @click.option("--job-id", default="")
+    def sync_icloud_history_command(limit, include_unorganized, job_id):
         """Import new categorized photos from the saved iCloud Shared Album."""
         row = db().execute("""SELECT v FROM meta
             WHERE k='anniversary_icloud_album'""").fetchone()
         if not row or not row["v"]:
+            if job_id:
+                now = datetime.utcnow().isoformat(timespec="seconds")
+                set_icloud_sync_status({
+                    "state": "error", "job_id": job_id, "started": now, "finished": now,
+                    "message": "No iCloud Shared Album is configured.",
+                }, expected_job_id=job_id)
             raise SystemExit("No iCloud Shared Album is configured.")
+        claimed_job = bool(job_id)
+        job_id = job_id or uuid.uuid4().hex
         started = datetime.utcnow().isoformat(timespec="seconds")
-        set_icloud_sync_status({"state": "running", "started": started, "limit": limit,
-                                "include_unorganized": include_unorganized})
+        running = {
+            "state": "running", "job_id": job_id, "started": started, "updated": started,
+            "limit": limit, "include_unorganized": include_unorganized,
+        }
+        if not set_icloud_sync_status(
+                running, expected_job_id=job_id if claimed_job else None):
+            click.echo("This iCloud import job is no longer active; nothing was imported.")
+            return
+
         def update_progress(processed, total, added, existing, unmatched):
-            set_icloud_sync_status({
-                "state": "running", "started": started, "limit": limit,
+            status = {
+                "state": "running", "job_id": job_id, "started": started,
+                "updated": datetime.utcnow().isoformat(timespec="seconds"), "limit": limit,
                 "include_unorganized": include_unorganized,
                 "processed": processed, "total": total, "added": added,
                 "existing": existing, "unmatched": unmatched,
-            })
+            }
+            if not set_icloud_sync_status(status, expected_job_id=job_id):
+                raise RuntimeError("This iCloud import job was superseded.")
         try:
             result = sync_icloud_history_photos(
                 row["v"], limit=limit, include_unorganized=include_unorganized,
                 progress_callback=update_progress)
         except Exception as exc:
             set_icloud_sync_status({
-                "state": "error", "started": started,
+                "state": "error", "job_id": job_id, "started": started,
                 "finished": datetime.utcnow().isoformat(timespec="seconds"),
-                "message": str(exc),
-            })
+                "message": str(exc) or exc.__class__.__name__,
+            }, expected_job_id=job_id)
             raise
         completed = {
-            "state": "complete", "started": started,
+            "state": "complete", "job_id": job_id, "started": started,
             "finished": datetime.utcnow().isoformat(timespec="seconds"),
             **result,
         }
-        set_icloud_sync_status(completed)
+        if not set_icloud_sync_status(completed, expected_job_id=job_id):
+            raise click.ClickException("This iCloud import job was superseded.")
         print(json.dumps(completed, sort_keys=True))
+
+    @app.cli.command("reset-icloud-history-sync")
+    def reset_icloud_history_sync_command():
+        """Clear a stale iCloud history-photo import status."""
+        now = datetime.utcnow().isoformat(timespec="seconds")
+        set_icloud_sync_status({"state": "idle", "updated": now})
+        click.echo("The iCloud import status is now idle.")
 
     def anniversary_story_document(f):
         ext = f.filename.rsplit(".", 1)[-1].lower() if f and f.filename and "." in f.filename else ""

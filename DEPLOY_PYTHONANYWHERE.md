@@ -54,6 +54,13 @@ the on-page button. Manual imports run in a separate background process so the
 browser request does not time out; the page displays live progress and the final
 result. Diagnostic output is stored in
 `~/bulletin_data/uploads/icloud-history-sync.log`.
+The app automatically uses the active virtualenv's Python interpreter. If the
+PythonAnywhere web worker cannot expose that path, add this beside the other WSGI
+environment settings:
+
+```python
+os.environ["BULLETIN_PYTHON"] = "/home/YOURUSERNAME/.virtualenvs/bulletin/bin/python"
+```
 
 Then add a daily PythonAnywhere scheduled task:
 
@@ -68,6 +75,26 @@ Each run imports at most 25 new photos whose captions match Birthdays,
 Anniversaries, Communion, or Confirmation. Source photo identifiers prevent
 duplicates. Imported photos remain private drafts until an administrator reviews
 their captions, alternative text, categories, and publication status.
+
+If a previous deployment left the import permanently queued, deploy and reload
+the updated app, then refresh the import page; stale queued/running jobs are
+automatically changed to a retryable failure. To clear the status explicitly:
+
+```bash
+cd /home/YOURUSERNAME/bulletin-designer && \
+BULLETIN_DB=/home/YOURUSERNAME/bulletin_data/bulletin.db \
+BULLETIN_UPLOADS=/home/YOURUSERNAME/bulletin_data/uploads \
+/home/YOURUSERNAME/.virtualenvs/bulletin/bin/flask --app bulletin_designer.app reset-icloud-history-sync
+```
+
+To run the pending import immediately from a Bash console:
+
+```bash
+cd /home/YOURUSERNAME/bulletin-designer && \
+BULLETIN_DB=/home/YOURUSERNAME/bulletin_data/bulletin.db \
+BULLETIN_UPLOADS=/home/YOURUSERNAME/bulletin_data/uploads \
+/home/YOURUSERNAME/.virtualenvs/bulletin/bin/flask --app bulletin_designer.app sync-icloud-history --limit 100 --include-unorganized
+```
 
 ## Moving to another host later
 1. Admin > Users > **Download backup (.zip)** (database, users, photos, documents in one file).

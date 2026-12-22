@@ -95,7 +95,7 @@
         Import all new photos, including photos whose captions do not match a category
       </label>
       <p class="small">Birthday, anniversary, Communion, and Confirmation captions are categorized automatically. Other photos are imported as unorganized private drafts so recent photos are not skipped. All new photos remain private until you review and publish them.</p>
-      <button class="btn" {{ 'disabled' if icloud_sync_status.state in ('queued', 'running') }}>
+      <button id="icloud-sync-start" class="btn" {{ 'disabled' if icloud_sync_status.state in ('queued', 'running') }}>
         Start iCloud import
       </button>
     </form>
@@ -267,6 +267,7 @@
     update();
 
     var statusBox = document.getElementById('icloud-sync-status');
+    var startButton = document.getElementById('icloud-sync-start');
     if (!statusBox) return;
     function showStatus(status) {
       if (status.state === 'queued' || status.state === 'running') {
@@ -277,10 +278,11 @@
           '. You may leave this page while it runs.';
         window.setTimeout(checkStatus, 3000);
       } else if (status.state === 'complete') {
-        statusBox.textContent = 'Import finished: ' + status.added + ' added, ' +
-          status.existing + ' already imported, and ' + status.unmatched + ' unmatched.';
+        window.location.reload();
       } else if (status.state === 'error') {
-        statusBox.textContent = 'Import failed: ' + (status.message || 'Unknown error');
+        window.location.reload();
+      } else if (startButton) {
+        startButton.disabled = false;
       }
     }
     function checkStatus() {
