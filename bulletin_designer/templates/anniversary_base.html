@@ -19,11 +19,19 @@
       <a href="{{ url_for('anniversary') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary' }}>Home</a>
       {% endif %}
       <a href="{{ url_for('anniversary') if g.anniversary_rsvp_only and not (g.user and g.user.role in ('admin', 'editor')) else url_for('anniversary_rsvp_page') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary', 'anniversary_rsvp_page', 'anniversary_rsvp') }}>RSVP</a>
-      {% if not g.anniversary_rsvp_only or (g.user and g.user.role in ('admin', 'editor')) %}
+      {% if not g.anniversary_rsvp_only or has_anniversary_area('volunteers') %}
       <a href="{{ url_for('anniversary_teams') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_teams', 'anniversary_volunteer') }}>Teams &amp; Volunteers</a>
+      {% endif %}
+      {% if not g.anniversary_rsvp_only or has_anniversary_area('ministries') %}
       <a href="{{ url_for('anniversary_ministries') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_ministries', 'anniversary_ministry_idea') }}>Ministries</a>
+      {% endif %}
+      {% if not g.anniversary_rsvp_only or has_anniversary_area('graphics') %}
       <a href="{{ url_for('anniversary_graphics') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_graphics' }}>Graphics</a>
+      {% endif %}
+      {% if not g.anniversary_rsvp_only or has_anniversary_area('stories') %}
       <a href="{{ url_for('anniversary_history_stories') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_history_stories' }}>Stories</a>
+      {% endif %}
+      {% if not g.anniversary_rsvp_only or has_anniversary_area('photos') %}
       <a href="{{ url_for('anniversary_history_photos') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_history_photos' }}>Photos</a>
       {% endif %}
       {% if g.user and g.user.role in ('admin', 'editor') %}

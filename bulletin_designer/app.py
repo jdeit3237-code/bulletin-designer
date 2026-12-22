@@ -83,6 +83,41 @@ PUBLIC_PAGES = {"anniversary", "anniversary_rsvp_page", "anniversary_rsvp",
 WEBMASTER_PAGES = {"dashboard", "download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
 CHOIR_PAGES = {"choir_find", "choir_find_download", "choir_download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
 ANNIVERSARY_USER_PAGES = {"password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
+ANNIVERSARY_AREAS = {
+    "graphics": "Graphics",
+    "stories": "Stories",
+    "photos": "Photos",
+    "volunteers": "Teams & Volunteers",
+    "ministries": "Ministries",
+}
+ANNIVERSARY_ENDPOINT_AREAS = {
+    "anniversary_graphics": "graphics",
+    "anniversary_vote": "graphics",
+    "anniversary_history_stories": "stories",
+    "anniversary_history_stories_import_page": "stories",
+    "anniversary_history_story_add": "stories",
+    "anniversary_history_story_import": "stories",
+    "anniversary_history_story_save": "stories",
+    "anniversary_history_story_delete": "stories",
+    "anniversary_history_story_document": "stories",
+    "anniversary_history_story_thumbnail": "stories",
+    "anniversary_history_photos": "photos",
+    "anniversary_history_photos_import_page": "photos",
+    "anniversary_history_photo": "photos",
+    "anniversary_history_photo_upload": "photos",
+    "anniversary_history_photo_save": "photos",
+    "anniversary_history_photo_delete": "photos",
+    "anniversary_history_photo_favorite": "photos",
+    "anniversary_history_sections": "photos",
+    "anniversary_history_photos_publish_selected": "photos",
+    "anniversary_history_photos_delete_selected": "photos",
+    "anniversary_history_photos_download_selected": "photos",
+    "anniversary_teams": "volunteers",
+    "anniversary_volunteer": "volunteers",
+    "anniversary_shift_signup": "volunteers",
+    "anniversary_ministries": "ministries",
+    "anniversary_ministry_idea": "ministries",
+}
 IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp"}
 PHOTO_SHAPES = {"3:2": (1.5, "Wide (3 by 2)"), "1:1": (1.0, "Square"), "2:3": (2 / 3, "Tall (2 by 3)"), "3:1": (3.0, "Banner (3 by 1)"), "16:9": (16 / 9, "Widescreen (16 by 9)")}
 LIBRARY_EXT = IMAGE_EXT | {"tif", "tiff"}
@@ -762,6 +797,8 @@ def create_app(config=None):
             PRIMARY KEY(user_id, section_id));
         CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
         CREATE TABLE IF NOT EXISTS user_areas(user_id INTEGER, area TEXT, PRIMARY KEY(user_id, area));
+        CREATE TABLE IF NOT EXISTS anniversary_user_areas(
+            user_id INTEGER NOT NULL, area TEXT NOT NULL, PRIMARY KEY(user_id, area));
         CREATE TABLE IF NOT EXISTS bulletins(id INTEGER PRIMARY KEY, sunday TEXT UNIQUE,
             theme TEXT DEFAULT '', status TEXT DEFAULT 'draft');
         CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, bulletin_id INTEGER, section_id INTEGER,
@@ -770,6 +807,14 @@ def create_app(config=None):
             carried INTEGER DEFAULT 0, updated_by TEXT DEFAULT '', position REAL DEFAULT 0,
             pages INTEGER DEFAULT 1, cols INTEGER DEFAULT 1, UNIQUE(bulletin_id, section_id));
         """)
+        if not conn.execute("""SELECT 1 FROM meta
+                WHERE k='anniversary_user_areas_migrated'""").fetchone():
+            for area in ANNIVERSARY_AREAS:
+                conn.execute("""INSERT OR IGNORE INTO anniversary_user_areas(user_id,area)
+                    SELECT id,? FROM users
+                    WHERE role='anniversary' OR anniversary_access=1""", (area,))
+            conn.execute("""INSERT INTO meta(k,v)
+                VALUES('anniversary_user_areas_migrated','1')""")
         if not conn.execute("SELECT 1 FROM sections").fetchone():
             for i, (slug, title, weekly, pages, hint) in enumerate(DEFAULT_SECTIONS):
                 conn.execute("INSERT INTO sections(slug,title,weekly,pages,position,hint) VALUES(?,?,?,?,?,?)",
@@ -1053,6 +1098,12 @@ def create_app(config=None):
             return redirect(url_for("anniversary"))
         allowed = {"anniversary", "anniversary_rsvp", "anniversary_family_lookup",
                    "anniversary_rsvp_assistance"}
+        area = ANNIVERSARY_ENDPOINT_AREAS.get(request.endpoint)
+        if area and has_anniversary_area(area):
+            return
+        if request.endpoint == "anniversary_history" and (
+                has_anniversary_area("stories") or has_anniversary_area("photos")):
+            return
         if request.endpoint not in allowed:
             abort(404)
 
@@ -1781,6 +1832,20 @@ def create_app(config=None):
 
     app.jinja_env.globals["has_anniversary_access"] = has_anniversary_access
 
+    def has_anniversary_area(area, user=None):
+        user = user or g.user
+        if not user or area not in ANNIVERSARY_AREAS:
+            return False
+        if user["role"] in ("admin", "editor"):
+            return True
+        if not has_anniversary_access(user):
+            return False
+        return bool(db().execute("""SELECT 1 FROM anniversary_user_areas
+            WHERE user_id=? AND area=?""", (user["id"], area)).fetchone())
+
+    app.jinja_env.globals["has_anniversary_area"] = has_anniversary_area
+    app.jinja_env.globals["anniversary_area_labels"] = ANNIVERSARY_AREAS
+
     def has_logo_vote(user=None):
         user = user or g.user
         return bool(user and (user["role"] == "admin" or
@@ -1798,21 +1863,23 @@ def create_app(config=None):
             return fn(*a, **kw)
         return wrapper
 
-    def can_contribute_history(user=None):
+    def can_contribute_history(area, user=None):
         user = user or g.user
-        return bool(user and (user["role"] == "admin" or has_anniversary_access(user)))
+        return has_anniversary_area(area, user)
 
     app.jinja_env.globals["can_contribute_history"] = can_contribute_history
 
-    def need_history_contributor(fn):
-        @wraps(fn)
-        def wrapper(*a, **kw):
-            if not g.user:
-                return redirect(url_for("login", next=request.path))
-            if not can_contribute_history():
-                abort(403)
-            return fn(*a, **kw)
-        return wrapper
+    def need_anniversary_area(area):
+        def decorator(fn):
+            @wraps(fn)
+            def wrapper(*a, **kw):
+                if not g.user:
+                    return redirect(url_for("login", next=request.path))
+                if not has_anniversary_area(area):
+                    abort(403)
+                return fn(*a, **kw)
+            return wrapper
+        return decorator
 
     def need_logo_vote(fn):
         @wraps(fn)
@@ -2699,7 +2766,7 @@ def create_app(config=None):
         return anniversary_history_stories_page(False)
 
     @app.route("/65th-anniversary/history/stories/import")
-    @need_history_contributor
+    @need_anniversary_area("stories")
     def anniversary_history_stories_import_page():
         return anniversary_history_stories_page(True)
 
@@ -2729,7 +2796,7 @@ def create_app(config=None):
                              (story_id,)).fetchone()
         may_preview = bool(g.user and story and
                            (g.user["role"] == "admin" or
-                            (can_contribute_history() and
+                            (can_contribute_history("stories") and
                              story["uploaded_by"] == g.user["username"])))
         if not story or not story["document_filename"] or (not story["published"] and not may_preview):
             abort(404)
@@ -2747,7 +2814,7 @@ def create_app(config=None):
                              (story_id,)).fetchone()
         may_preview = bool(g.user and story and
                            (g.user["role"] == "admin" or
-                            (can_contribute_history() and
+                            (can_contribute_history("stories") and
                              story["uploaded_by"] == g.user["username"])))
         if not story or not story["document_thumbnail"] or (not story["published"] and not may_preview):
             abort(404)
@@ -2760,7 +2827,7 @@ def create_app(config=None):
         return anniversary_history_photos_page(False)
 
     @app.route("/65th-anniversary/history/photos/import")
-    @need_history_contributor
+    @need_anniversary_area("photos")
     def anniversary_history_photos_import_page():
         return anniversary_history_photos_page(True)
 
@@ -2893,7 +2960,7 @@ def create_app(config=None):
         photo = db().execute("SELECT * FROM anniversary_history_photos WHERE id=?",
                              (photo_id,)).fetchone()
         may_preview = bool(g.user and (g.user["role"] == "admin" or
-                                      (can_contribute_history() and photo and
+                                      (can_contribute_history("photos") and photo and
                                        photo["uploaded_by"] == g.user["username"])))
         if not photo or (not photo["published"] and not may_preview):
             abort(404)
@@ -2905,7 +2972,7 @@ def create_app(config=None):
             as_attachment=download, download_name=download_name if download else None)
 
     @app.route("/65th-anniversary/history/photos/upload", methods=["POST"])
-    @need_history_contributor
+    @need_anniversary_area("photos")
     def anniversary_history_photo_upload():
         conn = db()
         files = [f for f in request.files.getlist("history_photos") if f and f.filename]
@@ -3049,7 +3116,7 @@ def create_app(config=None):
         return jsonify(icloud_sync_status())
 
     @app.route("/65th-anniversary/history/photos/<int:photo_id>/save", methods=["POST"])
-    @need_history_contributor
+    @need_anniversary_area("photos")
     def anniversary_history_photo_save(photo_id):
         conn = db()
         photo = conn.execute("SELECT * FROM anniversary_history_photos WHERE id=?", (photo_id,)).fetchone() or abort(404)
@@ -3243,7 +3310,7 @@ def create_app(config=None):
             download_name=f"anniversary-photos-{date.today().isoformat()}.zip")
 
     @app.route("/65th-anniversary/history/photos/<int:photo_id>/favorite", methods=["POST"])
-    @need_history_contributor
+    @need_anniversary_area("photos")
     def anniversary_history_photo_favorite(photo_id):
         conn = db()
         if not conn.execute("SELECT 1 FROM anniversary_history_photos WHERE id=? AND published=1",
@@ -3312,7 +3379,7 @@ def create_app(config=None):
         return redirect(url_for("anniversary_history_photos_import_page"))
 
     @app.route("/65th-anniversary/history/stories/add", methods=["POST"])
-    @need_history_contributor
+    @need_anniversary_area("stories")
     def anniversary_history_story_add():
         conn = db()
         title = request.form.get("title", "").strip()[:200]
@@ -3340,7 +3407,7 @@ def create_app(config=None):
         return redirect(url_for("anniversary_history_stories_import_page"))
 
     @app.route("/65th-anniversary/history/stories/import", methods=["POST"])
-    @need_history_contributor
+    @need_anniversary_area("stories")
     def anniversary_history_story_import():
         conn = db()
         document = request.files.get("story_document")
@@ -3382,7 +3449,7 @@ def create_app(config=None):
         return redirect(url_for("anniversary_history_stories_import_page"))
 
     @app.route("/65th-anniversary/history/stories/<int:story_id>/save", methods=["POST"])
-    @need_history_contributor
+    @need_anniversary_area("stories")
     def anniversary_history_story_save(story_id):
         conn = db()
         story = conn.execute("SELECT * FROM anniversary_history_stories WHERE id=?", (story_id,)).fetchone() or abort(404)
@@ -3465,7 +3532,7 @@ def create_app(config=None):
                                ideas_by_ministry=ideas_by_ministry)
 
     @app.route("/65th-anniversary/ministries/ideas", methods=["POST"])
-    @need_anniversary_access
+    @need_anniversary_area("ministries")
     def anniversary_ministry_idea():
         conn = db()
         try:
@@ -8654,6 +8721,8 @@ def create_app(config=None):
                                               (member["user_id"],)).fetchone()
                         conn.execute("UPDATE users SET anniversary_access=0, logo_vote=0 WHERE id=?",
                                      (member["user_id"],))
+                        conn.execute("DELETE FROM anniversary_user_areas WHERE user_id=?",
+                                     (member["user_id"],))
                         if linked and linked["role"] == "anniversary":
                             conn.execute("UPDATE users SET active=0 WHERE id=?",
                                          (member["user_id"],))
@@ -8723,6 +8792,13 @@ def create_app(config=None):
                 if action == "save_anniversary_permissions":
                     conn.execute("UPDATE users SET logo_vote=? WHERE id=?",
                                  (1 if request.form.get("logo_vote") else 0, user_id))
+                    selected_areas = {
+                        area for area in request.form.getlist("anniversary_areas")
+                        if area in ANNIVERSARY_AREAS
+                    }
+                    conn.execute("DELETE FROM anniversary_user_areas WHERE user_id=?", (user_id,))
+                    conn.executemany("""INSERT INTO anniversary_user_areas(user_id,area)
+                        VALUES(?,?)""", [(user_id, area) for area in selected_areas])
                     flash(f"{user['display_name']}'s Anniversary permissions were saved.", "ok")
                 elif action == "approve_anniversary_user":
                     conn.execute("""UPDATE users SET active=1, anniversary_access=1, must_reset=1,
@@ -8744,6 +8820,7 @@ def create_app(config=None):
                         conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
                     conn.execute("""UPDATE anniversary_family_members SET access_level='none'
                         WHERE user_id=?""", (user_id,))
+                    conn.execute("DELETE FROM anniversary_user_areas WHERE user_id=?", (user_id,))
                     flash(f"{user['display_name']} no longer has anniversary access.", "ok")
                 else:
                     if user["role"] != "anniversary":
@@ -8754,6 +8831,7 @@ def create_app(config=None):
                     conn.execute("DELETE FROM tokens WHERE user_id=?", (user_id,))
                     conn.execute("""UPDATE anniversary_family_members
                         SET access_level='none', user_id=NULL WHERE user_id=?""", (user_id,))
+                    conn.execute("DELETE FROM anniversary_user_areas WHERE user_id=?", (user_id,))
                     conn.execute("DELETE FROM users WHERE id=?", (user_id,))
                     flash(f"{user['display_name']} was deleted from the anniversary user base.", "ok")
                 conn.commit()
@@ -8886,7 +8964,9 @@ def create_app(config=None):
                 m.position, m.name, i.created, i.id""").fetchall()
             anniversary_users = conn.execute("""SELECT u.*,
                 (SELECT COUNT(*) FROM anniversary_votes v WHERE v.user_id=u.id) AS vote_count,
-                (SELECT COUNT(*) FROM anniversary_ministry_ideas i WHERE i.submitted_by=u.id) AS idea_count
+                (SELECT COUNT(*) FROM anniversary_ministry_ideas i WHERE i.submitted_by=u.id) AS idea_count,
+                (SELECT GROUP_CONCAT(a.area) FROM anniversary_user_areas a
+                 WHERE a.user_id=u.id) AS anniversary_areas
                 FROM users u WHERE u.role='anniversary' OR u.anniversary_access=1
                 ORDER BY u.active, u.display_name, u.username""").fetchall()
         return render_template("anniversary_admin.html", events=events, rsvps=rsvps, concepts=concepts,
@@ -9013,6 +9093,8 @@ def create_app(config=None):
                     conn.execute("""UPDATE anniversary_family_members SET access_level=?
                         WHERE user_id=?""",
                                  ("anniversary" if anniversary_access else "none", uid))
+                    if not anniversary_access:
+                        conn.execute("DELETE FROM anniversary_user_areas WHERE user_id=?", (uid,))
                 conn.execute("DELETE FROM user_sections WHERE user_id=?", (uid,))
                 for sid in request.form.getlist("sections"):
                     conn.execute("INSERT OR IGNORE INTO user_sections VALUES(?,?)", (uid, int(sid)))

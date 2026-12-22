@@ -7,7 +7,7 @@
     <p>{{ 'Add stories, import documents, review searchable text, and prepare drafts for publication.' if manage else 'Read and search verified parish memories and milestones.' }}</p>
     {% if manage %}
     <p><a class="btn secondary" href="{{ url_for('anniversary_history_stories') }}">View published stories</a></p>
-    {% elif can_contribute_history() %}
+    {% elif can_contribute_history('stories') %}
     <p><a class="btn" href="{{ url_for('anniversary_history_stories_import_page') }}">Import or manage stories</a></p>
     {% endif %}
   </header>

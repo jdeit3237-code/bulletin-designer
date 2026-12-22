@@ -126,7 +126,7 @@ def test_anniversary_header_does_not_replace_bulletin_header(app):
     assert 'action="/logout"' in anniversary_admin.text
     assert "Users &amp; Members" in anniversary_admin.text
     users_admin = admin.get("/65th-anniversary/admin/users")
-    assert "Member access directory" in users_admin.text
+    assert "Assign members to ministries" in users_admin.text
     assert "<h2>Events</h2>" not in users_admin.text
     events_admin = admin.get("/65th-anniversary/admin/events")
     assert "<h2>Events</h2>" in events_admin.text
@@ -409,6 +409,15 @@ def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatc
     admin = setup_admin(app)
     contributor = register_user(app, admin, "history@example.org", "anniversary",
                                 anniversary_access=True)
+    conn = sqlite3.connect(app.config["DATABASE"])
+    contributor_id = conn.execute(
+        "SELECT id FROM users WHERE email='history@example.org'").fetchone()[0]
+    conn.close()
+    admin.post("/65th-anniversary/admin/users", data={
+        "action": "save_anniversary_permissions", "user_id": str(contributor_id),
+        "anniversary_areas": ["stories", "photos"],
+        "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    })
     photos_page = "/65th-anniversary/history/photos"
     photos_import_page = photos_page + "/import"
     stories_page = "/65th-anniversary/history/stories"
@@ -682,6 +691,7 @@ def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
     admin.post("/65th-anniversary/history/sections", data={
         "action": "add", "name": "Advent", "csrf": tok(admin, photos_import_page),
     })
+    assert 'name="include_unorganized" type="checkbox" value="1" checked' in page.text
     result = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
         "album_url": album_url, "limit": "10", "csrf": tok(admin, photos_import_page),
     }, follow_redirects=True)
@@ -1554,6 +1564,16 @@ def test_anniversary_ministry_ideas_require_admin_publication(app):
         assert ministry in public.text
 
     contributor = register_user(app, admin, "music-idea@example.org", "viewer", anniversary_access=True)
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    contributor_id = conn.execute(
+        "SELECT id FROM users WHERE email='music-idea@example.org'").fetchone()[0]
+    conn.close()
+    admin.post("/65th-anniversary/admin/users", data={
+        "action": "save_anniversary_permissions", "user_id": str(contributor_id),
+        "anniversary_areas": ["ministries"],
+        "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    })
     submitted = contributor.post("/65th-anniversary/ministries/ideas", data={
         "ministry_id": "1", "title": "Music anniversary concept",
         "description": "A ministry-specific concept for administrator review.",
@@ -1890,6 +1910,72 @@ def test_anniversary_access_is_independent_of_bulletin_role(app):
         "rank_1": "1", "rank_2": "2", "rank_3": "3",
         "csrf": tok(user, "/"),
     }).status_code == 403
+
+
+def test_anniversary_section_permissions_control_rsvp_only_access(app):
+    admin = setup_admin(app)
+    member = register_user(app, admin, "section-access@example.org", "viewer",
+                           anniversary_access=True)
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    user_id = conn.execute(
+        "SELECT id FROM users WHERE email='section-access@example.org'").fetchone()[0]
+    conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_rsvp_only','1')
+        ON CONFLICT(k) DO UPDATE SET v='1'""")
+    conn.commit()
+    conn.close()
+
+    for path in ("/65th-anniversary/graphics", "/65th-anniversary/history/stories",
+                 "/65th-anniversary/history/photos", "/65th-anniversary/teams",
+                 "/65th-anniversary/ministries"):
+        assert member.get(path).status_code == 404
+
+    saved = admin.post("/65th-anniversary/admin/users", data={
+        "action": "save_anniversary_permissions", "user_id": str(user_id),
+        "anniversary_areas": ["stories", "ministries"],
+        "logo_vote": "1", "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    }, follow_redirects=True)
+    assert "permissions were saved" in saved.text
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT area FROM anniversary_user_areas WHERE user_id=?
+        ORDER BY area""", (user_id,)).fetchall() == [("ministries",), ("stories",)]
+    conn.close()
+    assert member.get("/65th-anniversary/history/stories").status_code == 200
+    assert member.get("/65th-anniversary/history/stories/import").status_code == 200
+    assert member.get("/65th-anniversary/ministries").status_code == 200
+    assert member.get("/65th-anniversary/history/photos").status_code == 404
+    assert member.get("/65th-anniversary/teams").status_code == 404
+    assert member.get("/65th-anniversary/graphics").status_code == 404
+    assert member.post("/65th-anniversary/history/photos/upload", data={
+        "csrf": tok(member, "/65th-anniversary/history/stories"),
+    }).status_code == 404
+    navigation = member.get("/65th-anniversary").text
+    assert ">Stories</a>" in navigation and ">Ministries</a>" in navigation
+    assert ">Photos</a>" not in navigation and ">Teams &amp; Volunteers</a>" not in navigation
+    assert ">Graphics</a>" not in navigation
+
+    admin.post("/65th-anniversary/admin/users", data={
+        "action": "save_anniversary_permissions", "user_id": str(user_id),
+        "anniversary_areas": ["graphics", "photos"],
+        "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    })
+    assert member.get("/65th-anniversary/graphics").status_code == 200
+    assert member.get("/65th-anniversary/history/photos").status_code == 200
+    assert member.get("/65th-anniversary/history/photos/import").status_code == 200
+    assert member.get("/65th-anniversary/history/stories").status_code == 404
+    assert member.post("/65th-anniversary/history/stories/add", data={
+        "csrf": tok(member, "/65th-anniversary/history/photos"),
+    }).status_code == 404
+    assert member.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": tok(member, "/65th-anniversary/graphics"),
+    }).status_code == 403
+
+    for path in ("/65th-anniversary/graphics", "/65th-anniversary/history/stories",
+                 "/65th-anniversary/history/photos", "/65th-anniversary/teams",
+                 "/65th-anniversary/ministries"):
+        assert admin.get(path).status_code == 200
 
 
 def test_admin_can_vote_without_anniversary_permission(app):
