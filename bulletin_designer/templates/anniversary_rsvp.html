@@ -17,11 +17,14 @@
         <p><strong>First priority:</strong> ministry members and their registered families.</p>
         {% elif event.rsvp_phase == 'registered' %}
         <p><strong>Family priority:</strong> active registered parish families.</p>
+        {% elif event.rsvp_phase == 'registered_all' %}
+        <p><strong>Registration is open to all registered parish households</strong>, including active and inactive parishioners and their registered family members.</p>
         {% elif event.rsvp_phase == 'registered_guests' %}
         <p><strong>Second phase:</strong> registered family members, including inactive members, plus extended family and friends.</p>
         {% elif event.rsvp_phase == 'closed' %}
         <p><strong>Registration has not opened yet.</strong>
-          {% if event.ministry_rsvp_date %}Ministry-family registration opens {{ long_date(event.ministry_rsvp_date) }}.{% endif %}</p>
+          {% if event.rsvp_start_date %}Registration opens {{ long_date(event.rsvp_start_date) }}.
+          {% elif event.ministry_rsvp_date %}Ministry-family registration opens {{ long_date(event.ministry_rsvp_date) }}.{% endif %}</p>
         {% else %}
         <p><strong>Registration is open to everyone else.</strong></p>
         {% endif %}

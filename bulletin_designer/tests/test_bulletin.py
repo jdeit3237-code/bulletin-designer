@@ -81,7 +81,7 @@ def test_anniversary_page_is_public_with_seeded_events(app):
     page = client.get("/65th-anniversary")
     assert page.status_code == 200
     assert "Celebrating 65 Years" in page.text
-    assert "Tuesday, January 12, 2027" in page.text
+    assert "Wednesday, January 13, 2027" in page.text
     assert "Friday, May 21, 2027" in page.text
     assert page.text.count("RSVP for this event") == 2
     assert ">Stories</a>" in page.text and ">Photos</a>" in page.text
@@ -1478,6 +1478,72 @@ def test_anniversary_rsvp_schedule_requires_complete_ordered_dates(app):
         "csrf": tok(admin, "/65th-anniversary/admin/events"),
     }, follow_redirects=True)
     assert "RSVP dates must be ordered Ministry, Families, Everyone Else" in unordered.text
+
+
+def test_anniversary_registered_households_open_on_single_date(app):
+    admin = setup_admin(app)
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    now = "2026-12-21T12:00:00"
+    conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,household_size,active,registered,family_group,created)
+        VALUES(?,?,?,?,?,?,?)""",
+                 ("Inactive Family", "inactive@example.org", 2, 0, 1, "Inactive", now))
+    household_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("""INSERT INTO anniversary_family_members
+        (parishioner_id,first_name,last_name,email,registered,active,created)
+        VALUES(?,?,?,?,?,?,?)""",
+                 (household_id, "Pat", "Inactive", "inactive@example.org", 1, 0, now))
+    member_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.commit()
+    conn.close()
+
+    saved = admin.post("/65th-anniversary/admin/events", data={
+        "action": "save_event", "event_id": "1", "event_date": "2027-01-13",
+        "title": "New Year Fellowship 65th Anniversary Kickoff", "summary": "",
+        "rsvp_open": "1", "published": "1", "rsvp_phase": "registered_all",
+        "rsvp_start_date": "2026-12-28", "ministry_rsvp_date": "",
+        "registered_rsvp_date": "", "public_rsvp_date": "",
+        "csrf": tok(admin, "/65th-anniversary/admin/events"),
+    }, follow_redirects=True)
+    assert "Anniversary event saved" in saved.text
+
+    import bulletin_designer.app as app_module
+    real_date = app_module.date
+
+    class BeforeOpening(real_date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 27)
+
+    app_module.date = BeforeOpening
+    try:
+        closed = app.test_client().get("/65th-anniversary/rsvp")
+        assert "Wednesday, January 13, 2027" in closed.text
+        assert "Registration opens Monday, December 28, 2026" in closed.text
+        assert 'action="/65th-anniversary/events/1/family"' not in closed.text
+    finally:
+        app_module.date = real_date
+
+    class OpeningDay(real_date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 28)
+
+    app_module.date = OpeningDay
+    try:
+        public = app.test_client()
+        open_page = public.get("/65th-anniversary/rsvp")
+        assert "all registered parish households" in open_page.text
+        found = public.post("/65th-anniversary/events/1/family", data={
+            "email": "inactive@example.org", "phone": "",
+            "csrf": tok(public, "/65th-anniversary/rsvp"),
+        }, follow_redirects=True)
+        assert "Family found" in found.text
+        assert "Pat Inactive" in found.text
+        assert not re.search(r'value="%d"\s+disabled' % member_id, found.text)
+    finally:
+        app_module.date = real_date
 
 
 def test_anniversary_ministry_ideas_require_admin_publication(app):
