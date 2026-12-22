@@ -22,6 +22,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from functools import wraps
+from zoneinfo import ZoneInfo
 
 from flask import (Flask, abort, flash, g, jsonify, make_response, redirect, render_template, request,
                    send_file, send_from_directory, session, url_for)
@@ -71,6 +72,12 @@ ANNIVERSARY_USER_PAGES = {"password", "logout", "static", "login", "forgot", "re
 IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp"}
 PHOTO_SHAPES = {"3:2": (1.5, "Wide (3 by 2)"), "1:1": (1.0, "Square"), "2:3": (2 / 3, "Tall (2 by 3)"), "3:1": (3.0, "Banner (3 by 1)"), "16:9": (16 / 9, "Widescreen (16 by 9)")}
 LIBRARY_EXT = IMAGE_EXT | {"tif", "tiff"}
+ANNIVERSARY_CAPACITY = 225
+ANNIVERSARY_REGISTRATION_DATES = {
+    "registered": date(2026, 12, 28),
+    "non_registered": date(2027, 1, 4),
+    "public": date(2027, 1, 11),
+}
 
 # Sections found in the Oct 11/18/25 2026 bulletins. weekly=1 means new content is
 # needed every week; weekly=0 means "standing" content carried forward automatically.
@@ -613,6 +620,7 @@ def create_app(config=None):
         if "db" not in g:
             g.db = sqlite3.connect(app.config["DATABASE"])
             g.db.row_factory = sqlite3.Row
+            g.db.execute("PRAGMA busy_timeout=10000")
         return g.db
 
     @app.teardown_appcontext
@@ -649,6 +657,12 @@ def create_app(config=None):
             name TEXT NOT NULL, contact TEXT NOT NULL, party_count INTEGER NOT NULL,
             notes TEXT DEFAULT '', created TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS anniversary_rsvps_event ON anniversary_rsvps(event_id, created);
+        CREATE TABLE IF NOT EXISTS anniversary_waitlist(id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL,
+            name TEXT NOT NULL, contact TEXT NOT NULL, party_count INTEGER NOT NULL,
+            notes TEXT DEFAULT '', created TEXT NOT NULL, parishioner_id INTEGER,
+            attendee_names TEXT NOT NULL DEFAULT '', registrant_type TEXT NOT NULL DEFAULT '');
+        CREATE INDEX IF NOT EXISTS anniversary_waitlist_event
+            ON anniversary_waitlist(event_id, created, id);
         CREATE TABLE IF NOT EXISTS anniversary_parishioners(id INTEGER PRIMARY KEY,
             household_name TEXT NOT NULL, email TEXT DEFAULT '', phone TEXT DEFAULT '',
             household_size INTEGER NOT NULL DEFAULT 1, active INTEGER DEFAULT 1,
@@ -714,6 +728,11 @@ def create_app(config=None):
             conn.execute("ALTER TABLE anniversary_events ADD COLUMN rsvp_phase TEXT NOT NULL DEFAULT 'public'")
         if "parishioner_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}:
             conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN parishioner_id INTEGER")
+        rsvp_cols = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}
+        if "attendee_names" not in rsvp_cols:
+            conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN attendee_names TEXT NOT NULL DEFAULT ''")
+        if "registrant_type" not in rsvp_cols:
+            conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN registrant_type TEXT NOT NULL DEFAULT ''")
         if "deleted" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_concepts)")}:
             conn.execute("ALTER TABLE anniversary_concepts ADD COLUMN deleted INTEGER DEFAULT 0")
         for slug, title, weekly, pages, hint in DEFAULT_SECTIONS:
@@ -2239,17 +2258,56 @@ def create_app(config=None):
                 return redirect(url_for("dashboard"))
         return render_template("password.html")
 
+    def anniversary_today():
+        configured = app.config.get("ANNIVERSARY_TODAY")
+        if isinstance(configured, date):
+            return configured
+        if configured:
+            return date.fromisoformat(str(configured))
+        return datetime.now(ZoneInfo("America/New_York")).date()
+
+    def anniversary_registration_phase():
+        today = anniversary_today()
+        if today < ANNIVERSARY_REGISTRATION_DATES["registered"]:
+            return "closed"
+        if today < ANNIVERSARY_REGISTRATION_DATES["non_registered"]:
+            return "registered"
+        if today < ANNIVERSARY_REGISTRATION_DATES["public"]:
+            return "non_registered"
+        return "public"
+
+    def anniversary_event_status(conn, event):
+        attendee_count = conn.execute("""SELECT COALESCE(SUM(party_count),0)
+            FROM anniversary_rsvps WHERE event_id=?""", (event["id"],)).fetchone()[0]
+        remaining = max(0, ANNIVERSARY_CAPACITY - attendee_count)
+        phase = anniversary_registration_phase()
+        return {
+            "phase": phase,
+            "attendee_count": attendee_count,
+            "remaining": remaining,
+            "accepting_submissions": bool(event["rsvp_open"] and phase != "closed"),
+            "registration_open": bool(event["rsvp_open"] and phase != "closed" and remaining > 0),
+        }
+
+    def anniversary_events_with_status(conn):
+        events = []
+        for row in conn.execute("""SELECT * FROM anniversary_events
+                WHERE published=1 ORDER BY event_date, position, id""").fetchall():
+            event = dict(row)
+            event.update(anniversary_event_status(conn, row))
+            events.append(event)
+        return events
+
     @app.route("/65th-anniversary")
     def anniversary():
-        events = db().execute("""SELECT * FROM anniversary_events
-            WHERE published=1 ORDER BY event_date, position, id""").fetchall()
+        events = anniversary_events_with_status(db())
         return render_template("anniversary.html", events=events)
 
     @app.route("/65th-anniversary/rsvp")
     def anniversary_rsvp_page():
-        events = db().execute("""SELECT * FROM anniversary_events
-            WHERE published=1 ORDER BY event_date, position, id""").fetchall()
-        return render_template("anniversary_rsvp.html", events=events)
+        events = anniversary_events_with_status(db())
+        return render_template("anniversary_rsvp.html", events=events,
+                               show_rsvp_help=any(event["registration_open"] for event in events))
 
     @app.route("/65th-anniversary/graphics")
     def anniversary_graphics():
@@ -2457,13 +2515,6 @@ def create_app(config=None):
     @app.route("/65th-anniversary/events/<int:event_id>/rsvp", methods=["POST"])
     def anniversary_rsvp(event_id):
         conn = db()
-        event = conn.execute("""SELECT * FROM anniversary_events
-            WHERE id=? AND published=1""", (event_id,)).fetchone()
-        if not event:
-            abort(404)
-        if not event["rsvp_open"]:
-            flash("RSVPs are not open for this event.", "error")
-            return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
 
         def normalized_phone(value):
             digits = re.sub(r"\D", "", value or "")
@@ -2481,8 +2532,9 @@ def create_app(config=None):
         contact = " / ".join(part for part in (email, phone) if part)
         notes = request.form.get("notes", "").strip()
         raw_count = request.form.get("party_count", "").strip()
-        phase = event["rsvp_phase"] if event["rsvp_phase"] in ("registered", "registered_guests", "public") else "public"
-        parishioner = None
+        attendee_names = [line.strip() for line in request.form.get("attendee_names", "").splitlines()
+                          if line.strip()]
+        requested_type = request.form.get("registrant_type", "").strip()
         errors = []
         if len(name) < 2 or len(name) > 120:
             errors.append("Enter your name (2 to 120 characters).")
@@ -2490,35 +2542,12 @@ def create_app(config=None):
             errors.append("Enter a valid email address or phone number where we can reach you.")
         elif email and ("@" not in email or len(email) < 5):
             errors.append("Enter a valid email address.")
-        matches = []
-        if email or len(phone) >= 7:
-            conditions, values = [], []
-            if email:
-                conditions.append("email=?")
-                values.append(email)
-            if len(phone) >= 7:
-                conditions.append("phone=?")
-                values.append(phone)
-            matches = conn.execute("""SELECT * FROM anniversary_parishioners
-                WHERE active=1 AND (""" + " OR ".join(conditions) + ")", values).fetchall()
-            unique_matches = {row["id"]: row for row in matches}
-            if len(unique_matches) == 1:
-                parishioner = next(iter(unique_matches.values()))
-            elif len(unique_matches) > 1:
-                errors.append("The email and phone match different parish households. Contact the parish office for help.")
-        if phase != "public" and not parishioner:
-            errors.append("This priority RSVP period is limited to active parish households. Use an email or phone number on the parish list.")
         try:
             party_count = int(raw_count)
         except ValueError:
             party_count = 0
         if party_count < 1 or party_count > 999:
             errors.append("Enter the number attending, including you.")
-        elif phase == "registered" and parishioner and party_count > parishioner["household_size"]:
-            errors.append(f"During household priority registration, this RSVP is limited to {parishioner['household_size']} registered family member(s).")
-        if parishioner and conn.execute("""SELECT 1 FROM anniversary_rsvps
-                WHERE event_id=? AND parishioner_id=?""", (event_id, parishioner["id"])).fetchone():
-            errors.append("This parish household already has an RSVP for this event. Contact the parish office to make a change.")
         if len(notes) > 2000:
             errors.append("Notes must be 2,000 characters or fewer.")
         if errors:
@@ -2526,13 +2555,101 @@ def create_app(config=None):
                 flash(message, "error")
             return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
 
-        conn.execute("""INSERT INTO anniversary_rsvps
-            (event_id,name,contact,party_count,notes,created,parishioner_id) VALUES(?,?,?,?,?,?,?)""",
-                     (event_id, name, contact, party_count, notes,
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            event = conn.execute("""SELECT * FROM anniversary_events
+                WHERE id=? AND published=1""", (event_id,)).fetchone()
+            if not event:
+                conn.rollback()
+                abort(404)
+            status = anniversary_event_status(conn, event)
+            if not status["accepting_submissions"]:
+                errors.append("Anniversary registration opens December 28, 2026 for registered parishioners.")
+
+            parishioner = None
+            if email or len(phone) >= 7:
+                conditions, values = [], []
+                if email:
+                    conditions.append("email=?")
+                    values.append(email)
+                if len(phone) >= 7:
+                    conditions.append("phone=?")
+                    values.append(phone)
+                matches = conn.execute("""SELECT * FROM anniversary_parishioners
+                    WHERE active=1 AND (""" + " OR ".join(conditions) + ")", values).fetchall()
+                unique_matches = {row["id"]: row for row in matches}
+                if len(unique_matches) == 1:
+                    parishioner = next(iter(unique_matches.values()))
+                elif len(unique_matches) > 1:
+                    message = "The email and phone match different parish households."
+                    if status["registration_open"]:
+                        message += " Contact Joanne Deithorn at 561-389-6660 for help."
+                    errors.append(message)
+
+            registrant_type = requested_type if requested_type in (
+                "registered", "non_registered", "guest") else (
+                "registered" if parishioner else
+                "registered" if status["phase"] == "registered" else
+                "non_registered" if status["phase"] == "non_registered" else "guest")
+            allowed_types = {
+                "registered": {"registered"},
+                "non_registered": {"registered", "non_registered"},
+                "public": {"registered", "non_registered", "guest"},
+            }.get(status["phase"], set())
+            if registrant_type not in allowed_types:
+                if status["phase"] == "registered":
+                    errors.append("Until January 4, registration is limited to active registered parish households.")
+                else:
+                    errors.append("Guest and visitor registration opens January 11, 2027.")
+            if registrant_type == "registered" and not parishioner:
+                errors.append("Registered parishioner RSVPs must use an email or phone number on the active parish list.")
+            if registrant_type == "non_registered" and parishioner:
+                errors.append("This contact matches an active parish household. Select registered parishioner.")
+            if status["phase"] == "registered" and parishioner and party_count > parishioner["household_size"]:
+                errors.append(f"During household priority registration, this RSVP is limited to {parishioner['household_size']} registered family member(s).")
+            if status["phase"] in ("non_registered", "public"):
+                if len(attendee_names) != party_count:
+                    errors.append("List the full name of every attendee, including yourself, one person per line.")
+                elif attendee_names[0].casefold() != name.casefold():
+                    errors.append("The first attendee name must be the person submitting the RSVP.")
+            if parishioner and conn.execute("""SELECT 1 FROM anniversary_rsvps
+                    WHERE event_id=? AND parishioner_id=?""", (event_id, parishioner["id"])).fetchone():
+                message = "This parish household already has an RSVP for this event."
+                if status["registration_open"]:
+                    message += " Contact Joanne Deithorn at 561-389-6660 to make a change."
+                errors.append(message)
+            if parishioner and conn.execute("""SELECT 1 FROM anniversary_waitlist
+                    WHERE event_id=? AND parishioner_id=?""", (event_id, parishioner["id"])).fetchone():
+                errors.append("This parish household is already on the waiting list for this event.")
+            if errors:
+                conn.rollback()
+                for message in errors:
+                    flash(message, "error")
+                return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
+
+            values = (event_id, name, contact, party_count, notes,
                       datetime.utcnow().isoformat(timespec="seconds"),
-                      parishioner["id"] if parishioner else None))
-        conn.commit()
-        flash("Thank you. Your RSVP has been received.", "ok")
+                      parishioner["id"] if parishioner else None,
+                      "\n".join(attendee_names), registrant_type)
+            waitlisted = party_count > status["remaining"]
+            if waitlisted:
+                conn.execute("""INSERT INTO anniversary_waitlist
+                    (event_id,name,contact,party_count,notes,created,parishioner_id,
+                     attendee_names,registrant_type) VALUES(?,?,?,?,?,?,?,?,?)""", values)
+            else:
+                conn.execute("""INSERT INTO anniversary_rsvps
+                    (event_id,name,contact,party_count,notes,created,parishioner_id,
+                     attendee_names,registrant_type) VALUES(?,?,?,?,?,?,?,?,?)""", values)
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            app.logger.exception("Could not reserve anniversary RSVP capacity")
+            flash("Registration is busy. Your RSVP was not saved; please try again.", "error")
+            return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
+        if waitlisted:
+            flash(f"The event does not have enough remaining places for your full party. You are on the waiting list and are not counted in the 225 confirmed attendees. If space becomes available, we will contact you at {contact}.", "ok")
+        else:
+            flash("Thank you. Your RSVP has been received.", "ok")
         return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
 
     @app.route("/")
@@ -6067,9 +6184,6 @@ def create_app(config=None):
                     return redirect(url_for("anniversary_admin"))
                 title = request.form.get("title", "").strip()
                 summary = request.form.get("summary", "").strip()
-                rsvp_phase = request.form.get("rsvp_phase", "public")
-                if rsvp_phase not in ("registered", "registered_guests", "public"):
-                    rsvp_phase = "public"
                 if len(title) > 160 or len(summary) > 2000:
                     flash("Event titles must be 160 characters or fewer and details 2,000 characters or fewer.", "error")
                     return redirect(url_for("anniversary_admin"))
@@ -6077,27 +6191,32 @@ def create_app(config=None):
                     slug = "anniversary-" + event_date + "-" + secrets.token_hex(4)
                     position = conn.execute("SELECT COALESCE(MAX(position),-1)+1 FROM anniversary_events").fetchone()[0]
                     conn.execute("""INSERT INTO anniversary_events
-                        (slug,title,event_date,summary,rsvp_open,published,position,rsvp_phase)
-                        VALUES(?,?,?,?,?,?,?,?)""",
+                        (slug,title,event_date,summary,rsvp_open,published,position)
+                        VALUES(?,?,?,?,?,?,?)""",
                                  (slug, title, event_date, summary,
                                   1 if request.form.get("rsvp_open") else 0,
-                                  1 if request.form.get("published") else 0, position, rsvp_phase))
+                                  1 if request.form.get("published") else 0, position))
                 else:
                     event_id = int(request.form.get("event_id", 0))
                     if not conn.execute("SELECT 1 FROM anniversary_events WHERE id=?", (event_id,)).fetchone():
                         abort(404)
                     conn.execute("""UPDATE anniversary_events
-                        SET title=?, event_date=?, summary=?, rsvp_open=?, published=?, rsvp_phase=?
+                        SET title=?, event_date=?, summary=?, rsvp_open=?, published=?
                         WHERE id=?""",
                                  (title, event_date, summary,
                                   1 if request.form.get("rsvp_open") else 0,
-                                  1 if request.form.get("published") else 0, rsvp_phase, event_id))
+                                  1 if request.form.get("published") else 0, event_id))
                 conn.commit()
                 flash("Anniversary event saved.", "ok")
             elif action == "delete_rsvp":
                 conn.execute("DELETE FROM anniversary_rsvps WHERE id=?", (int(request.form.get("rsvp_id", 0)),))
                 conn.commit()
                 flash("RSVP deleted.", "ok")
+            elif action == "delete_waitlist":
+                conn.execute("DELETE FROM anniversary_waitlist WHERE id=?",
+                             (int(request.form.get("waitlist_id", 0)),))
+                conn.commit()
+                flash("Waiting-list entry deleted.", "ok")
             elif action == "add_concept":
                 f = request.files.get("concept_image")
                 title = request.form.get("title", "").strip()[:120]
@@ -6490,12 +6609,21 @@ def create_app(config=None):
             return redirect(url_for("anniversary_admin"))
 
         events = conn.execute("""SELECT e.*,
-            COUNT(r.id) AS response_count, COALESCE(SUM(r.party_count),0) AS attendee_count
-            FROM anniversary_events e LEFT JOIN anniversary_rsvps r ON r.event_id=e.id
-            GROUP BY e.id ORDER BY e.event_date, e.position, e.id""").fetchall()
+            (SELECT COUNT(*) FROM anniversary_rsvps r WHERE r.event_id=e.id) AS response_count,
+            (SELECT COALESCE(SUM(r.party_count),0) FROM anniversary_rsvps r
+             WHERE r.event_id=e.id) AS attendee_count,
+            (SELECT COUNT(*) FROM anniversary_waitlist w WHERE w.event_id=e.id) AS waitlist_count
+            FROM anniversary_events e ORDER BY e.event_date, e.position, e.id""").fetchall()
         rsvps = conn.execute("""SELECT r.*, e.event_date, e.title AS event_title
             FROM anniversary_rsvps r JOIN anniversary_events e ON e.id=r.event_id
             ORDER BY e.event_date, r.created DESC, r.id DESC""").fetchall()
+        waitlist = conn.execute("""SELECT w.*, e.event_date, e.title AS event_title,
+            1 + (SELECT COUNT(*) FROM anniversary_waitlist earlier
+                 WHERE earlier.event_id=w.event_id
+                 AND (earlier.created<w.created OR
+                      (earlier.created=w.created AND earlier.id<w.id))) AS queue_position
+            FROM anniversary_waitlist w JOIN anniversary_events e ON e.id=w.event_id
+            ORDER BY e.event_date, w.created, w.id""").fetchall()
         concepts = results = teams = team_members = volunteer_slots = shift_signups = parishioners = ministries = ministry_ideas = anniversary_users = []
         results_public = False
         ballot_count = 0
@@ -6542,7 +6670,8 @@ def create_app(config=None):
                 (SELECT COUNT(*) FROM anniversary_ministry_ideas i WHERE i.submitted_by=u.id) AS idea_count
                 FROM users u WHERE u.role='anniversary'
                 ORDER BY u.active, u.display_name, u.username""").fetchall()
-        return render_template("anniversary_admin.html", events=events, rsvps=rsvps, concepts=concepts,
+        return render_template("anniversary_admin.html", events=events, rsvps=rsvps, waitlist=waitlist,
+                               concepts=concepts,
                                results=results, results_public=results_public, ballot_count=ballot_count,
                                teams=teams, team_members=team_members, volunteer_slots=volunteer_slots,
                                shift_signups=shift_signups, parishioners=parishioners,

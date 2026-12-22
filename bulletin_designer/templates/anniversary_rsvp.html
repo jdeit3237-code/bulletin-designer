@@ -4,8 +4,25 @@
   <header class="anniversary-page-title">
     <p class="eyebrow">Join the celebration</p>
     <h1>Anniversary RSVP</h1>
-    <p>Select the event you plan to attend. Each RSVP is saved separately so plans can be reviewed event by event.</p>
+    <p>Registration opens in phases: registered parishioners on December 28, non-registered parishioners on January 4, and guests and visitors on January 11. Each event is limited to 225 attendees.</p>
   </header>
+  <figure class="rsvp-artwork">
+    <img src="{{ url_for('static', filename='anniversary/anniversary-rsvp-header.webp') }}" alt="St. Peter the Fisherman church and 65th Anniversary kickoff celebration New Year Fellowship artwork">
+    <figcaption>Artwork from the anniversary RSVP invitation.</figcaption>
+  </figure>
+  {% if show_rsvp_help %}
+  <section class="anniversary-section rsvp-instructions" aria-labelledby="rsvp-instructions-title">
+    <h2 id="rsvp-instructions-title">How to register</h2>
+    <ol>
+      <li>Choose the event you plan to attend.</li>
+      <li>Select whether you are a registered parishioner, non-registered parishioner, or guest/visitor. Options appear when each registration phase opens.</li>
+      <li>Enter your own full name and an email address or phone number.</li>
+      <li>Enter the total number attending. Beginning January 4, list yourself first and then every family member, one person per line.</li>
+      <li>Review the names and count, then select <strong>Send RSVP</strong>. Your place is not reserved until the confirmation message appears.</li>
+    </ol>
+    <p><strong>Need help?</strong> Contact Joanne Deithorn at <a href="tel:+15613896660">561-389-6660</a>.</p>
+  </section>
+  {% endif %}
   <div class="rsvp-event-list">
   {% for event in events %}
     <section class="rsvp-event-card" id="event-{{ event.id }}" aria-labelledby="event-title-{{ event.id }}">
@@ -13,32 +30,62 @@
         <p>{{ long_date(event.event_date) }}</p>
         <h2 id="event-title-{{ event.id }}">{{ event.title or '65th Anniversary event' }}</h2>
         <p>{{ event.summary or 'Additional details will be shared as plans are confirmed.' }}</p>
-        {% if event.rsvp_phase == 'registered' %}
-        <p><strong>Priority phase:</strong> registered active parish households only.</p>
-        {% elif event.rsvp_phase == 'registered_guests' %}
-        <p><strong>Priority phase:</strong> registered active parish households and their guests.</p>
+        <p><strong>{{ event.attendee_count }} of 225 places reserved.</strong> {{ event.remaining }} remaining.</p>
+        {% if event.phase == 'closed' %}
+        <p><strong>Registration opens December 28, 2026</strong> for registered parishioners.</p>
+        {% elif event.phase == 'registered' %}
+        <p><strong>Current phase:</strong> registered active parish households. Non-registered parishioners may register January 4.</p>
+        {% elif event.phase == 'non_registered' %}
+        <p><strong>Current phase:</strong> registered and non-registered parishioners. Guests and visitors may register January 11.</p>
         {% else %}
-        <p><strong>Registration is open to everyone.</strong></p>
+        <p><strong>Registration is open to registered parishioners, non-registered parishioners, guests, and visitors.</strong></p>
         {% endif %}
       </div>
-      {% if event.rsvp_open %}
+      {% if event.accepting_submissions %}
       <form method="post" action="{{ url_for('anniversary_rsvp', event_id=event.id) }}" class="anniversary-rsvp-form">
         <input type="hidden" name="csrf" value="{{ csrf() }}">
-        <label for="name-{{ event.id }}">Name</label>
+        {% if event.remaining == 0 %}
+        <p class="rsvp-closed">Confirmed registration is full. Submit this form to join the waiting list. Waiting-list parties are not included in the 225 confirmed attendees. Enter an email address or phone number where we can contact you if space becomes available.</p>
+        {% endif %}
+        <label for="type-{{ event.id }}">I am registering as</label>
+        <select id="type-{{ event.id }}" name="registrant_type" required>
+          <option value="registered">A registered parishioner</option>
+          {% if event.phase in ('non_registered', 'public') %}
+          <option value="non_registered">A non-registered parishioner</option>
+          {% endif %}
+          {% if event.phase == 'public' %}
+          <option value="guest">A guest or visitor</option>
+          {% endif %}
+        </select>
+        <label for="name-{{ event.id }}">Your full name</label>
         <input id="name-{{ event.id }}" name="name" type="text" maxlength="120" autocomplete="name" required>
-        <label for="email-{{ event.id }}">Registered email address</label>
+        <label for="email-{{ event.id }}">Your email address</label>
         <input id="email-{{ event.id }}" name="email" type="email" maxlength="200" autocomplete="email">
-        <label for="phone-{{ event.id }}">Registered phone number</label>
+        <label for="phone-{{ event.id }}">Your phone number</label>
         <input id="phone-{{ event.id }}" name="phone" type="tel" maxlength="30" autocomplete="tel">
-        <p class="small">Enter at least one. During priority registration, it must match the active parishioner list.</p>
+        <p class="small">Enter at least one. A registered parishioner's email or phone must match the active parish list.</p>
         <label for="count-{{ event.id }}">Number attending, including you</label>
         <input id="count-{{ event.id }}" name="party_count" type="number" min="1" max="999" step="1" value="1" required>
+        {% if event.remaining > 0 %}
+        <p class="small">If your full party does not fit in the {{ event.remaining }} remaining place{{ '' if event.remaining == 1 else 's' }}, the entire party will be added to the waiting list.</p>
+        {% endif %}
+        {% if event.phase in ('non_registered', 'public') %}
+        <label for="attendees-{{ event.id }}">Full names of everyone attending</label>
+        <textarea id="attendees-{{ event.id }}" name="attendee_names" maxlength="4000" rows="5" required></textarea>
+        <p class="small">Enter yourself first, then each family member, one person per line. The number of names must match the number attending.</p>
+        {% endif %}
         <label for="notes-{{ event.id }}">Notes (optional)</label>
         <textarea id="notes-{{ event.id }}" name="notes" maxlength="2000" rows="4"></textarea>
-        <p><button class="btn">Send RSVP for {{ long_date(event.event_date) }}</button></p>
+        <p><button class="btn">{{ 'Join waiting list for' if event.remaining == 0 else 'Send RSVP for' }} {{ long_date(event.event_date) }}</button></p>
       </form>
       {% else %}
-      <p class="rsvp-closed">RSVPs are not open for this event.</p>
+      <div class="anniversary-rsvp-form">
+        {% if not event.rsvp_open %}
+        <p class="rsvp-closed">RSVPs are not open for this event.</p>
+        {% else %}
+        <p class="rsvp-closed">Registration opens December 28, 2026.</p>
+        {% endif %}
+      </div>
       {% endif %}
     </section>
   {% else %}

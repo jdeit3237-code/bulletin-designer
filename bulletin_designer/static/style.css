@@ -655,6 +655,12 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .anniversary-page-title h1 { margin: .15em 0; color: #fff; font: bold clamp(28pt, 5vw, 44pt)/1.1 "Playfair Display", Georgia, serif; }
 .anniversary-page-title p:last-child { max-width: 800px; margin-bottom: 0; font-size: 15pt; }
 .rsvp-event-list { display: grid; gap: 1.5em; }
+.rsvp-artwork { max-width: 920px; margin: 0 auto 1.5em; }
+.rsvp-artwork img { display: block; width: 100%; height: auto; border: 3px solid var(--ann-gold); border-radius: 14px; box-shadow: 0 6px 20px rgba(6,43,79,.16); }
+.rsvp-artwork figcaption { margin-top: .55em; text-align: center; }
+.rsvp-instructions { margin-bottom: 1.5em; }
+.rsvp-instructions ol { padding-left: 1.5em; }
+.rsvp-instructions li { margin-bottom: .45em; }
 .rsvp-event-card { display: grid; grid-template-columns: minmax(16em, .8fr) minmax(0, 1.2fr); overflow: hidden;
   border: 2px solid #c5d8e8; border-radius: 14px; background: #fff; box-shadow: 0 5px 18px rgba(6,43,79,.1); scroll-margin-top: 7em; }
 .rsvp-event-heading { padding: 1.5em; color: #fff; background: linear-gradient(145deg, var(--ann-navy), var(--ann-blue)); border-right: 5px solid var(--ann-gold); }

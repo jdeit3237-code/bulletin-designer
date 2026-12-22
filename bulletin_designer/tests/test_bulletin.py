@@ -1,7 +1,10 @@
 import io
 import os
 import re
+import sqlite3
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -16,7 +19,8 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setenv("BULLETIN_ADMIN_PASSWORD", "temporary-pass-1")
     outbox = []
     a = create_app({"DATABASE": str(tmp_path / "t.db"), "UPLOAD_DIR": str(tmp_path / "up"),
-                    "MAIL_SENDER": lambda to, subj, body: outbox.append((to, subj, body)) or True})
+                    "MAIL_SENDER": lambda to, subj, body: outbox.append((to, subj, body)) or True,
+                    "ANNIVERSARY_TODAY": "2027-01-11"})
     a.outbox = outbox
     return a
 
@@ -87,6 +91,9 @@ def test_anniversary_page_is_public_with_seeded_events(app):
     ministries = client.get("/65th-anniversary/ministries")
     assert rsvp.status_code == graphics.status_code == history.status_code == ministries.status_code == 200
     assert rsvp.text.count("<form") == 2
+    assert "How to register" in rsvp.text
+    assert "Joanne Deithorn" in rsvp.text and "561-389-6660" in rsvp.text
+    assert "anniversary-rsvp-header.webp" in rsvp.text
     assert "Concept 1" in graphics.text and "Concept 2" in graphics.text and "Concept 3" in graphics.text
     assert "anniversary/logo-concept-1.png" in graphics.text
     assert "anniversary/logo-concept-2.png" in graphics.text
@@ -119,6 +126,7 @@ def test_anniversary_rsvp_validates_and_is_visible_to_admin(app):
     token = tok(public, "/65th-anniversary/rsvp")
     saved = public.post("/65th-anniversary/events/1/rsvp", data={
         "name": "Pat Parishioner", "contact": "pat@example.org", "party_count": "3",
+        "attendee_names": "Pat Parishioner\nAlex Parishioner\nSam Parishioner",
         "notes": "Please contact me by email.", "csrf": token,
     }, follow_redirects=True)
     assert "Your RSVP has been received" in saved.text
@@ -129,7 +137,7 @@ def test_anniversary_rsvp_validates_and_is_visible_to_admin(app):
     assert review.status_code == 200
     assert "Pat Parishioner" in review.text
     assert "pat@example.org" in review.text
-    assert "3 attending" in review.text
+    assert "3 of 225 attending" in review.text
 
 
 def test_anniversary_admin_can_revise_and_add_events(app):
@@ -331,20 +339,16 @@ def test_anniversary_priority_rsvp_matches_imported_active_households(app):
     assert "2 added" in imported.text
     assert "Rivera Family" in imported.text and "5551112222" in imported.text
 
-    admin.post("/admin/anniversary", data={
-        "action": "save_event", "event_id": "1", "event_date": "2027-01-12",
-        "title": "", "summary": "", "rsvp_open": "1", "published": "1",
-        "rsvp_phase": "registered", "csrf": tok(admin, "/admin/anniversary"),
-    })
+    app.config["ANNIVERSARY_TODAY"] = "2026-12-28"
     public = app.test_client()
     page = public.get("/65th-anniversary/rsvp")
-    assert "registered active parish households only" in page.text
+    assert "registered active parish households" in page.text
 
     denied = public.post("/65th-anniversary/events/1/rsvp", data={
         "name": "Unknown Guest", "email": "unknown@example.org", "phone": "",
         "party_count": "1", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
-    assert "limited to active parish households" in denied.text
+    assert "must use an email or phone number on the active parish list" in denied.text
 
     too_many = public.post("/65th-anniversary/events/1/rsvp", data={
         "name": "Rivera Family", "email": "rivera@example.org", "phone": "",
@@ -363,16 +367,169 @@ def test_anniversary_priority_rsvp_matches_imported_active_households(app):
     }, follow_redirects=True)
     assert "already has an RSVP" in duplicate.text
 
-    admin.post("/admin/anniversary", data={
-        "action": "save_event", "event_id": "2", "event_date": "2027-05-21",
-        "title": "", "summary": "", "rsvp_open": "1", "published": "1",
-        "rsvp_phase": "registered_guests", "csrf": tok(admin, "/admin/anniversary"),
-    })
+    app.config["ANNIVERSARY_TODAY"] = "2027-01-11"
     guests = public.post("/65th-anniversary/events/2/rsvp", data={
         "name": "Rivera Family and Guests", "email": "rivera@example.org", "phone": "",
         "party_count": "8", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+        "attendee_names": "\n".join([
+            "Rivera Family and Guests", "Rivera Two", "Rivera Three", "Guest One",
+            "Guest Two", "Guest Three", "Guest Four", "Guest Five",
+        ]),
     }, follow_redirects=True)
     assert "Your RSVP has been received" in guests.text
+
+
+def _insert_anniversary_rsvp(app, party_count, event_id=1):
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.execute("""INSERT INTO anniversary_rsvps
+        (event_id,name,contact,party_count,notes,created,attendee_names,registrant_type)
+        VALUES(?,?,?,?,?,?,?,?)""",
+                 (event_id, "Existing RSVP", "existing@example.org", party_count, "",
+                  "2026-12-01T12:00:00", "", "guest"))
+    conn.commit()
+    conn.close()
+
+
+def _public_rsvp(client, event_id, name, party_count=1, registrant_type="guest",
+                 attendee_names=None, email=None):
+    path = "/65th-anniversary/rsvp"
+    client.get(path)
+    with client.session_transaction() as current_session:
+        csrf = current_session["csrf"]
+    return client.post(f"/65th-anniversary/events/{event_id}/rsvp", data={
+        "name": name,
+        "email": email or f"{re.sub(r'[^a-z0-9]', '', name.lower())}@example.org",
+        "phone": "",
+        "party_count": str(party_count),
+        "registrant_type": registrant_type,
+        "attendee_names": attendee_names if attendee_names is not None else name,
+        "notes": "",
+        "csrf": csrf,
+    }, follow_redirects=True)
+
+
+def test_anniversary_registration_is_closed_before_december_28(app):
+    app.config["ANNIVERSARY_TODAY"] = "2026-12-27"
+    client = app.test_client()
+    page = client.get("/65th-anniversary/rsvp")
+    assert page.text.count("<form") == 0
+    assert "Registration opens December 28, 2026" in page.text
+    denied = _public_rsvp(client, 1, "Early Visitor")
+    assert "registration opens december 28, 2026" in denied.text.lower()
+
+
+def test_anniversary_december_28_phase_requires_registered_household(app):
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,phone,household_size,active,notes,created)
+        VALUES(?,?,?,?,1,'','2026-12-01T12:00:00')""",
+                 ("Rivera Family", "rivera@example.org", "5551112222", 3))
+    conn.commit()
+    conn.close()
+    app.config["ANNIVERSARY_TODAY"] = "2026-12-28"
+    client = app.test_client()
+    page = client.get("/65th-anniversary/rsvp")
+    assert "non_registered" not in page.text
+    denied = _public_rsvp(client, 1, "Unregistered Parishioner", registrant_type="non_registered")
+    assert "limited to active registered parish households" in denied.text
+    accepted = _public_rsvp(client, 1, "Rivera Family", party_count=3,
+                            registrant_type="registered", email="rivera@example.org")
+    assert "Your RSVP has been received" in accepted.text
+
+
+def test_anniversary_january_4_phase_requires_registrant_and_family_names(app):
+    app.config["ANNIVERSARY_TODAY"] = "2027-01-04"
+    client = app.test_client()
+    page = client.get("/65th-anniversary/rsvp")
+    assert 'value="non_registered"' in page.text
+    assert 'value="guest"' not in page.text
+    guest = _public_rsvp(client, 1, "Early Guest", registrant_type="guest")
+    assert "Guest and visitor registration opens January 11, 2027" in guest.text
+    missing_family = _public_rsvp(client, 1, "Taylor Parishioner", party_count=2,
+                                  registrant_type="non_registered",
+                                  attendee_names="Taylor Parishioner")
+    assert "List the full name of every attendee" in missing_family.text
+    wrong_submitter = _public_rsvp(client, 1, "Taylor Parishioner", party_count=2,
+                                   registrant_type="non_registered",
+                                   attendee_names="Jordan Parishioner\nTaylor Parishioner")
+    assert "first attendee name must be the person submitting" in wrong_submitter.text
+    accepted = _public_rsvp(client, 1, "Taylor Parishioner", party_count=2,
+                            registrant_type="non_registered",
+                            attendee_names="Taylor Parishioner\nJordan Parishioner")
+    assert "Your RSVP has been received" in accepted.text
+
+
+def test_anniversary_january_11_phase_accepts_guests_with_named_party(app):
+    app.config["ANNIVERSARY_TODAY"] = "2027-01-11"
+    client = app.test_client()
+    page = client.get("/65th-anniversary/rsvp")
+    assert 'value="guest"' in page.text
+    accepted = _public_rsvp(client, 1, "Morgan Visitor", party_count=2,
+                            attendee_names="Morgan Visitor\nCasey Visitor")
+    assert "Your RSVP has been received" in accepted.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    saved = conn.execute("""SELECT party_count, attendee_names, registrant_type
+        FROM anniversary_rsvps WHERE name='Morgan Visitor'""").fetchone()
+    conn.close()
+    assert saved == (2, "Morgan Visitor\nCasey Visitor", "guest")
+
+
+def test_anniversary_capacity_accepts_225th_attendee_and_waitlists_overage(app):
+    _insert_anniversary_rsvp(app, 224)
+    client = app.test_client()
+    page = client.get("/65th-anniversary/rsvp")
+    assert "224 of 225 places reserved" in page.text
+    over = _public_rsvp(client, 1, "Two More", party_count=2,
+                        attendee_names="Two More\nSecond Person")
+    assert "You are on the waiting list" in over.text
+    assert "twomore@example.org" in over.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("SELECT COUNT(*) FROM anniversary_waitlist").fetchone()[0] == 1
+    assert conn.execute(
+        "SELECT SUM(party_count) FROM anniversary_rsvps WHERE event_id=1").fetchone()[0] == 224
+    conn.close()
+    admin = setup_admin(app)
+    review = admin.get("/admin/anniversary")
+    assert "Waiting list" in review.text
+    assert "Two More" in review.text and "twomore@example.org" in review.text
+    accepted = _public_rsvp(client, 1, "Last Place")
+    assert "Your RSVP has been received" in accepted.text
+    _insert_anniversary_rsvp(app, 225, event_id=2)
+    full = client.get("/65th-anniversary/rsvp")
+    assert "225 of 225 places reserved" in full.text
+    assert "Confirmed registration is full" in full.text
+    assert "Join waiting list for" in full.text
+    assert "Joanne Deithorn" not in full.text
+    assert "561-389-6660" not in full.text
+    assert "anniversary-rsvp-header.webp" in full.text
+
+
+def test_anniversary_capacity_is_atomic_for_concurrent_submissions(app):
+    _insert_anniversary_rsvp(app, 224)
+    barrier = threading.Barrier(2)
+
+    def submit(name):
+        client = app.test_client()
+        token = tok(client, "/65th-anniversary/rsvp")
+        barrier.wait()
+        return client.post("/65th-anniversary/events/1/rsvp", data={
+            "name": name, "email": f"{name.lower()}@example.org", "phone": "",
+            "party_count": "1", "registrant_type": "guest", "attendee_names": name,
+            "notes": "", "csrf": token,
+        }, follow_redirects=True).text
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(submit, ("First", "Second")))
+    assert sum("Your RSVP has been received" in response for response in responses) == 1
+    assert sum("You are on the waiting list" in response for response in responses) == 1
+    conn = sqlite3.connect(app.config["DATABASE"])
+    total = conn.execute(
+        "SELECT SUM(party_count) FROM anniversary_rsvps WHERE event_id=1").fetchone()[0]
+    waiting = conn.execute(
+        "SELECT COUNT(*) FROM anniversary_waitlist WHERE event_id=1").fetchone()[0]
+    conn.close()
+    assert total == 225
+    assert waiting == 1
 
 
 def test_anniversary_ministry_ideas_require_admin_publication(app):

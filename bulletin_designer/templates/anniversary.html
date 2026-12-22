@@ -27,7 +27,9 @@
         <div class="event-details">
           <h3>{{ event.title or '65th Anniversary event' }}</h3>
           <p>{{ event.summary or 'Additional details will be shared as plans are confirmed.' }}</p>
-          {% if event.rsvp_open %}<p><a class="btn" href="{{ url_for('anniversary_rsvp_page') }}#event-{{ event.id }}">RSVP for this event</a></p>
+          {% if event.registration_open %}<p><a class="btn" href="{{ url_for('anniversary_rsvp_page') }}#event-{{ event.id }}">RSVP for this event</a></p>
+          {% elif event.accepting_submissions %}<p><a class="btn" href="{{ url_for('anniversary_rsvp_page') }}#event-{{ event.id }}">Join the waiting list</a></p>
+          {% elif event.rsvp_open %}<p class="rsvp-closed">Registration opens December 28, 2026.</p>
           {% else %}<p class="rsvp-closed">RSVP details will be available later.</p>{% endif %}
         </div>
       </article>
