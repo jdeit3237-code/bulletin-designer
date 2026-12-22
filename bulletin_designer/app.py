@@ -943,7 +943,7 @@ def create_app(config=None):
                                ("mass-schedule", "This Week in Our Parish", "This Week in Our Parish: Lectors, Sacristans & Ministers")):
             conn.execute("UPDATE sections SET title=? WHERE slug=? AND title=?", (new, slug, old))
         for position, (slug, event_date) in enumerate((
-                ("anniversary-2027-01-13", "2027-01-13"),
+                ("anniversary-2027-01-12", "2027-01-13"),
                 ("anniversary-2027-05-21", "2027-05-21"))):
             conn.execute("""INSERT OR IGNORE INTO anniversary_events(slug,event_date,position)
                 VALUES(?,?,?)""", (slug, event_date, position))
