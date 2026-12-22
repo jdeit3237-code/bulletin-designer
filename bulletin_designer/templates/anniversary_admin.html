@@ -624,10 +624,14 @@
     <select id="phase-{{ event.id }}" name="rsvp_phase">
       <option value="ministry" {{ 'selected' if event.rsvp_phase == 'ministry' }}>1. Ministry families</option>
       <option value="registered" {{ 'selected' if event.rsvp_phase == 'registered' }}>2. Active registered parish families</option>
+      <option value="registered_all" {{ 'selected' if event.rsvp_phase == 'registered_all' }}>All registered parish households (active or inactive)</option>
       <option value="public" {{ 'selected' if event.rsvp_phase == 'public' }}>3. Everyone else</option>
       {% if event.rsvp_phase == 'registered_guests' %}<option value="registered_guests" selected>Legacy: registered families plus guests</option>{% endif %}
     </select>
-    <p class="small">The phase above is used only when the automatic dates below are blank. Current effective phase: <strong>{{ event.effective_rsvp_phase|replace('_', ' ')|title }}</strong>.</p>
+    <p class="small">Current effective phase: <strong>{{ event.effective_rsvp_phase|replace('_', ' ')|title }}</strong>.</p>
+    <label for="start-date-{{ event.id }}">Registration opens</label>
+    <input id="start-date-{{ event.id }}" name="rsvp_start_date" type="date" value="{{ event.rsvp_start_date }}">
+    <p class="small">Before this date, registration remains closed. Leave the three phased dates below blank to keep the selected access phase after opening.</p>
     <label for="ministry-date-{{ event.id }}">1. Ministry families open</label>
     <input id="ministry-date-{{ event.id }}" name="ministry_rsvp_date" type="date" value="{{ event.ministry_rsvp_date }}">
     <label for="registered-date-{{ event.id }}">2. Registered parish families open</label>
@@ -656,9 +660,12 @@
     <select id="new-phase" name="rsvp_phase">
       <option value="ministry">1. Ministry families</option>
       <option value="registered">2. Active registered parish families</option>
+      <option value="registered_all">All registered parish households (active or inactive)</option>
       <option value="public" selected>3. Everyone else</option>
     </select>
-    <p class="small">Enter all three dates to change phases automatically. Before the first date, registration remains closed.</p>
+    <label for="new-start-date">Registration opens</label>
+    <input id="new-start-date" name="rsvp_start_date" type="date">
+    <p class="small">Enter all three phased dates only when access should broaden automatically over time.</p>
     <label for="new-ministry-date">1. Ministry families open</label>
     <input id="new-ministry-date" name="ministry_rsvp_date" type="date">
     <label for="new-registered-date">2. Registered parish families open</label>

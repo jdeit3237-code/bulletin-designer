@@ -663,6 +663,7 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS anniversary_events(id INTEGER PRIMARY KEY, slug TEXT UNIQUE,
             title TEXT DEFAULT '', event_date TEXT NOT NULL, summary TEXT DEFAULT '',
             rsvp_open INTEGER DEFAULT 1, published INTEGER DEFAULT 1, position INTEGER DEFAULT 0,
+            rsvp_start_date TEXT DEFAULT '',
             ministry_rsvp_date TEXT DEFAULT '', registered_rsvp_date TEXT DEFAULT '',
             public_rsvp_date TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS anniversary_rsvps(id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL,
@@ -800,7 +801,8 @@ def create_app(config=None):
         if "rsvp_phase" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_events)")}:
             conn.execute("ALTER TABLE anniversary_events ADD COLUMN rsvp_phase TEXT NOT NULL DEFAULT 'public'")
         event_columns = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_events)")}
-        for column in ("ministry_rsvp_date", "registered_rsvp_date", "public_rsvp_date"):
+        for column in ("rsvp_start_date", "ministry_rsvp_date", "registered_rsvp_date",
+                       "public_rsvp_date"):
             if column not in event_columns:
                 conn.execute(f"ALTER TABLE anniversary_events ADD COLUMN {column} TEXT DEFAULT ''")
         if "parishioner_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}:
@@ -941,7 +943,7 @@ def create_app(config=None):
                                ("mass-schedule", "This Week in Our Parish", "This Week in Our Parish: Lectors, Sacristans & Ministers")):
             conn.execute("UPDATE sections SET title=? WHERE slug=? AND title=?", (new, slug, old))
         for position, (slug, event_date) in enumerate((
-                ("anniversary-2027-01-12", "2027-01-12"),
+                ("anniversary-2027-01-13", "2027-01-13"),
                 ("anniversary-2027-05-21", "2027-05-21"))):
             conn.execute("""INSERT OR IGNORE INTO anniversary_events(slug,event_date,position)
                 VALUES(?,?,?)""", (slug, event_date, position))
@@ -2491,6 +2493,9 @@ def create_app(config=None):
 
     def effective_anniversary_rsvp_phase(event, today=None):
         today = (today or date.today()).isoformat()
+        start_date = event["rsvp_start_date"] or ""
+        if start_date and today < start_date:
+            return "closed"
         ministry_date = event["ministry_rsvp_date"] or ""
         registered_date = event["registered_rsvp_date"] or ""
         public_date = event["public_rsvp_date"] or ""
@@ -2503,7 +2508,8 @@ def create_app(config=None):
                 return "ministry"
             return "closed"
         return event["rsvp_phase"] if event["rsvp_phase"] in (
-            "ministry", "registered", "registered_guests", "public") else "public"
+            "ministry", "registered", "registered_all", "registered_guests", "public"
+        ) else "public"
 
     def anniversary_household_has_ministry_priority(conn, household_id):
         return bool(conn.execute("""SELECT 1
@@ -2525,7 +2531,7 @@ def create_app(config=None):
                         and anniversary_household_has_ministry_priority(conn, household_id))
         if phase == "registered":
             return bool(household["active"] and household["registered"])
-        if phase == "registered_guests":
+        if phase in ("registered_all", "registered_guests"):
             return bool(household["registered"])
         return True
 
@@ -2612,7 +2618,8 @@ def create_app(config=None):
             abort(404)
         event = dict(event)
         event["rsvp_phase"] = effective_anniversary_rsvp_phase(event)
-        if event["rsvp_phase"] not in ("ministry", "registered", "registered_guests"):
+        if event["rsvp_phase"] not in (
+                "ministry", "registered", "registered_all", "registered_guests"):
             abort(404)
         if request.method == "GET":
             return render_template("anniversary_rsvp_assistance.html", event=event, form={})
@@ -3586,7 +3593,8 @@ def create_app(config=None):
         notes = request.form.get("notes", "").strip()
         raw_count = request.form.get("party_count", "").strip()
         phase = event["rsvp_phase"] if event["rsvp_phase"] in (
-            "ministry", "registered", "registered_guests", "public") else "public"
+            "ministry", "registered", "registered_all", "registered_guests", "public"
+        ) else "public"
         parishioner = None
         selected_members = []
         errors = []
@@ -7607,8 +7615,20 @@ def create_app(config=None):
                 title = request.form.get("title", "").strip()
                 summary = request.form.get("summary", "").strip()
                 rsvp_phase = request.form.get("rsvp_phase", "public")
-                if rsvp_phase not in ("ministry", "registered", "registered_guests", "public"):
+                if rsvp_phase not in (
+                        "ministry", "registered", "registered_all",
+                        "registered_guests", "public"):
                     rsvp_phase = "public"
+                rsvp_start_date = request.form.get("rsvp_start_date", "").strip()
+                if rsvp_start_date:
+                    try:
+                        rsvp_start_date = date.fromisoformat(rsvp_start_date).isoformat()
+                    except ValueError:
+                        flash("Enter a valid RSVP opening date.", "error")
+                        return redirect(url_for("anniversary_admin", section=admin_section))
+                    if rsvp_start_date > event_date:
+                        flash("The RSVP opening date cannot be after the event.", "error")
+                        return redirect(url_for("anniversary_admin", section=admin_section))
                 schedule = []
                 for field in ("ministry_rsvp_date", "registered_rsvp_date",
                               "public_rsvp_date"):
@@ -7636,24 +7656,25 @@ def create_app(config=None):
                     position = conn.execute("SELECT COALESCE(MAX(position),-1)+1 FROM anniversary_events").fetchone()[0]
                     conn.execute("""INSERT INTO anniversary_events
                         (slug,title,event_date,summary,rsvp_open,published,position,rsvp_phase,
-                         ministry_rsvp_date,registered_rsvp_date,public_rsvp_date)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                         rsvp_start_date,ministry_rsvp_date,registered_rsvp_date,public_rsvp_date)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                                  (slug, title, event_date, summary,
                                   1 if request.form.get("rsvp_open") else 0,
                                   1 if request.form.get("published") else 0, position, rsvp_phase,
-                                  *schedule))
+                                  rsvp_start_date, *schedule))
                 else:
                     event_id = int(request.form.get("event_id", 0))
                     if not conn.execute("SELECT 1 FROM anniversary_events WHERE id=?", (event_id,)).fetchone():
                         abort(404)
                     conn.execute("""UPDATE anniversary_events
                         SET title=?, event_date=?, summary=?, rsvp_open=?, published=?, rsvp_phase=?,
-                            ministry_rsvp_date=?,registered_rsvp_date=?,public_rsvp_date=?
+                            rsvp_start_date=?,ministry_rsvp_date=?,registered_rsvp_date=?,
+                            public_rsvp_date=?
                         WHERE id=?""",
                                  (title, event_date, summary,
                                   1 if request.form.get("rsvp_open") else 0,
                                   1 if request.form.get("published") else 0, rsvp_phase,
-                                  *schedule, event_id))
+                                  rsvp_start_date, *schedule, event_id))
                 conn.commit()
                 flash("Anniversary event saved.", "ok")
             elif action == "delete_rsvp":
