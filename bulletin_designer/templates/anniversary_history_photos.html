@@ -7,7 +7,7 @@
     <p>{{ 'Upload photographs, synchronize iCloud, assign categories, and prepare private drafts for publication.' if manage else 'Browse and search verified photographs, dates, captions, and categories.' }}</p>
     {% if manage %}
     <p><a class="btn secondary" href="{{ url_for('anniversary_history_photos') }}">View published photos</a></p>
-    {% elif can_contribute_history() %}
+    {% elif can_contribute_history('photos') %}
     <p><a class="btn" href="{{ url_for('anniversary_history_photos_import_page') }}">Import or manage photos</a></p>
     {% endif %}
   </header>
@@ -38,7 +38,7 @@
       href="{{ url_for(request.endpoint, section=item.id, q=q, sort=sort) }}">{{ item.name }} ({{ item.photo_count }})</a>
     {% endfor %}
     <a class="btn {{ '' if section == 'none' else 'secondary' }}" href="{{ url_for(request.endpoint, section='none', q=q, sort=sort) }}">Unorganized</a>
-    {% if can_contribute_history() and not manage %}
+    {% if can_contribute_history('photos') and not manage %}
     <a class="btn {{ '' if favorites_only else 'secondary' }}" href="{{ url_for(request.endpoint, favorites=1, q=q, sort=sort) }}">★ My favorites</a>
     {% endif %}
   </nav>
@@ -91,10 +91,10 @@
       <label for="icloud-photo-limit">Maximum new photos for this import</label>
       <input id="icloud-photo-limit" name="limit" type="number" min="1" max="250" value="100">
       <label>
-        <input name="include_unorganized" type="checkbox" value="1">
-        Also import photos whose captions do not match a category
+        <input name="include_unorganized" type="checkbox" value="1" checked>
+        Import all new photos, including photos whose captions do not match a category
       </label>
-      <p class="small">Birthday, anniversary, Communion, and Confirmation captions are categorized automatically. New photos remain private drafts until you review and publish them.</p>
+      <p class="small">Birthday, anniversary, Communion, and Confirmation captions are categorized automatically. Other photos are imported as unorganized private drafts so recent photos are not skipped. All new photos remain private until you review and publish them.</p>
       <button class="btn" {{ 'disabled' if icloud_sync_status.state in ('queued', 'running') }}>
         Start iCloud import
       </button>
@@ -229,7 +229,7 @@
         {% endif %}
       </figcaption>
       {% endif %}
-      {% if not manage and photo.published and can_contribute_history() %}
+      {% if not manage and photo.published and can_contribute_history('photos') %}
       <form class="history-favorite" method="post" action="{{ url_for('anniversary_history_photo_favorite', photo_id=photo.id) }}">
         <input type="hidden" name="csrf" value="{{ csrf() }}">
         <input type="hidden" name="back" value="{{ request.full_path }}">
