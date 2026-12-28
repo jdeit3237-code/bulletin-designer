@@ -526,6 +526,14 @@ def test_food_pantry_volunteer_import_merges_and_requires_actual_party_size(app)
         WHERE household_name='Existing Parish Family'""").fetchone()[0] == "parish@example.org"
     assert conn.execute("""SELECT email FROM anniversary_parishioner_sources
         WHERE source_record_id='101'""").fetchone()[0] == "alex-new@example.org"
+    conn.execute("""UPDATE anniversary_parishioners SET first_name='',last_name=''
+        WHERE household_name='Jordan Volunteer'""")
+    conn.commit()
+    conn.close()
+    create_app({"DATABASE": app.config["DATABASE"], "UPLOAD_DIR": app.config["UPLOAD_DIR"]})
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT first_name,last_name FROM anniversary_parishioners
+        WHERE household_name='Jordan Volunteer'""").fetchone() == ("Jordan", "Volunteer")
     conn.close()
 
     second_household_volunteer = (

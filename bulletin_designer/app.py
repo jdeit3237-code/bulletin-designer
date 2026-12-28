@@ -747,6 +747,22 @@ def create_app(config=None):
             conn.execute("ALTER TABLE anniversary_parishioners ADD COLUMN first_name TEXT NOT NULL DEFAULT ''")
         if "last_name" not in parishioner_cols:
             conn.execute("ALTER TABLE anniversary_parishioners ADD COLUMN last_name TEXT NOT NULL DEFAULT ''")
+        populated_parishioners = set()
+        for source in conn.execute("""SELECT p.id, s.source_name
+            FROM anniversary_parishioners p
+            JOIN anniversary_parishioner_sources s ON s.parishioner_id=p.id
+            WHERE p.first_name='' AND p.last_name='' AND s.active=1
+            ORDER BY s.id""").fetchall():
+            if source["id"] in populated_parishioners:
+                continue
+            name_parts = source["source_name"].strip().rsplit(None, 1)
+            if name_parts:
+                conn.execute("""UPDATE anniversary_parishioners SET first_name=?,last_name=?
+                    WHERE id=? AND first_name='' AND last_name=''""",
+                             (name_parts[0][:80],
+                              name_parts[1][:80] if len(name_parts) == 2 else "",
+                              source["id"]))
+                populated_parishioners.add(source["id"])
         if "deleted" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_concepts)")}:
             conn.execute("ALTER TABLE anniversary_concepts ADD COLUMN deleted INTEGER DEFAULT 0")
         for slug, title, weekly, pages, hint in DEFAULT_SECTIONS:
