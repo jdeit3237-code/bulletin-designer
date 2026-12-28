@@ -565,6 +565,8 @@ def test_anniversary_family_lookup_can_start_over(app):
     }, follow_redirects=True)
     assert "Wrong Family" in found.text
     assert "Not your family? Start over" in found.text
+    assert 'action="/65th-anniversary/events/1/family/reset"' in found.text
+    assert "formaction=" not in found.text
 
     reset = client.post("/65th-anniversary/events/1/family/reset", data={
         "csrf": tok(client, "/65th-anniversary/rsvp"),
