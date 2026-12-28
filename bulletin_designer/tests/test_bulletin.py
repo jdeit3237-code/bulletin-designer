@@ -437,6 +437,83 @@ def test_anniversary_december_28_phase_requires_registered_household(app):
     assert "Your RSVP has been received" in accepted.text
 
 
+def test_food_pantry_volunteer_import_merges_and_requires_actual_party_size(app):
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,phone,household_size,active,notes,created)
+        VALUES(?,?,?,?,1,'','2026-12-01T12:00:00')""",
+                 ("Existing Parish Family", "parish@example.org", "5551112222", 4))
+    conn.commit()
+    conn.close()
+    admin = setup_admin(app)
+    first_export = (
+        "source_system,source_volunteer_id,full_name,email,phone,active\n"
+        "food_pantry,101,Alex Volunteer,alex@example.org,555-111-2222,true\n"
+        "food_pantry,102,Jordan Volunteer,jordan-old@example.org,555-222-3333,true\n"
+        "food_pantry,103,Inactive Volunteer,inactive@example.org,555-333-4444,false\n"
+        "food_pantry,104,No Contact,,,true\n"
+    ).encode()
+    imported = admin.post("/admin/anniversary", data={
+        "action": "import_food_pantry_volunteers",
+        "volunteer_csv": (io.BytesIO(first_export), "active-volunteers.csv"),
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "2 added, 1 matched to existing parishioners" in imported.text
+    assert "1 row(s) skipped for review" in imported.text
+    assert "Food Pantry volunteer eligibility" in imported.text
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    existing = conn.execute("""SELECT household_size,email FROM anniversary_parishioners
+        WHERE household_name='Existing Parish Family'""").fetchone()
+    new = conn.execute("""SELECT household_size,email FROM anniversary_parishioners
+        WHERE household_name='Jordan Volunteer'""").fetchone()
+    assert existing == (4, "parish@example.org")
+    assert new == (2, "jordan-old@example.org")
+    assert conn.execute("SELECT COUNT(*) FROM anniversary_parishioner_sources").fetchone()[0] == 3
+    assert conn.execute("SELECT COUNT(*) FROM anniversary_parishioners").fetchone()[0] == 3
+    conn.close()
+
+    refreshed_export = (
+        "source_system,source_volunteer_id,full_name,email,phone,active\n"
+        "food_pantry,101,Alex Volunteer,alex-new@example.org,555-111-2222,true\n"
+        "food_pantry,102,Jordan Volunteer,jordan-new@example.org,555-222-3333,true\n"
+        "food_pantry,104,No Contact,,,true\n"
+    ).encode()
+    refreshed = admin.post("/admin/anniversary", data={
+        "action": "import_food_pantry_volunteers",
+        "volunteer_csv": (io.BytesIO(refreshed_export), "active-volunteers.csv"),
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "0 added, 0 matched to existing parishioners, 3 existing volunteer link(s) refreshed" in refreshed.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("SELECT COUNT(*) FROM anniversary_parishioners").fetchone()[0] == 3
+    assert conn.execute("""SELECT email FROM anniversary_parishioners
+        WHERE household_name='Existing Parish Family'""").fetchone()[0] == "parish@example.org"
+    assert conn.execute("""SELECT email FROM anniversary_parishioner_sources
+        WHERE source_record_id='101'""").fetchone()[0] == "alex-new@example.org"
+    conn.close()
+
+    app.config["ANNIVERSARY_TODAY"] = "2026-12-28"
+    public = app.test_client()
+    page = public.get("/65th-anniversary/rsvp")
+    assert "enter 1 if attending alone or 2 if bringing your spouse" in page.text
+    accepted = _public_rsvp(public, 1, "Alex Volunteer", party_count=2,
+                            registrant_type="registered", email="alex-new@example.org")
+    assert "Your RSVP has been received" in accepted.text
+    too_many = _public_rsvp(public, 2, "Alex Volunteer", party_count=3,
+                            registrant_type="registered", email="alex-new@example.org")
+    assert "limited to 4 registered family member(s)" not in too_many.text
+    assert "limited to 4" not in too_many.text
+    assert "Your RSVP has been received" in too_many.text
+
+    new_too_many = _public_rsvp(public, 2, "Jordan Volunteer", party_count=3,
+                                registrant_type="registered", email="jordan-new@example.org")
+    assert "limited to 2 registered family member(s)" in new_too_many.text
+    name_only = _public_rsvp(public, 2, "No Contact", party_count=2,
+                             registrant_type="registered", email="new-contact@example.org")
+    assert "Your RSVP has been received" in name_only.text
+
+
 def test_anniversary_january_4_phase_requires_registrant_and_family_names(app):
     app.config["ANNIVERSARY_TODAY"] = "2027-01-04"
     client = app.test_client()

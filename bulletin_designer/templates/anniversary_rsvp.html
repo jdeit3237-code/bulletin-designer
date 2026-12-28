@@ -66,6 +66,9 @@
         <p class="small">Enter at least one. A registered parishioner's email or phone must match the active parish list.</p>
         <label for="count-{{ event.id }}">Number attending, including you</label>
         <input id="count-{{ event.id }}" name="party_count" type="number" min="1" max="999" step="1" value="1" required>
+        {% if event.phase == 'registered' %}
+        <p class="small"><strong>Food Pantry volunteers:</strong> enter 1 if attending alone or 2 if bringing your spouse. Only the number you enter is counted toward the 225-person limit.</p>
+        {% endif %}
         {% if event.remaining > 0 %}
         <p class="small">If your full party does not fit in the {{ event.remaining }} remaining place{{ '' if event.remaining == 1 else 's' }}, the entire party will be added to the waiting list.</p>
         {% endif %}

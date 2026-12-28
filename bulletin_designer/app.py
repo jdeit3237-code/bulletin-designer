@@ -669,6 +669,14 @@ def create_app(config=None):
             notes TEXT DEFAULT '', created TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS anniversary_parishioners_email ON anniversary_parishioners(email, active);
         CREATE INDEX IF NOT EXISTS anniversary_parishioners_phone ON anniversary_parishioners(phone, active);
+        CREATE TABLE IF NOT EXISTS anniversary_parishioner_sources(id INTEGER PRIMARY KEY,
+            parishioner_id INTEGER NOT NULL, source_system TEXT NOT NULL,
+            source_record_id TEXT NOT NULL, source_name TEXT NOT NULL,
+            email TEXT DEFAULT '', phone TEXT DEFAULT '', active INTEGER DEFAULT 1,
+            max_party_size INTEGER NOT NULL DEFAULT 1, imported_at TEXT NOT NULL,
+            UNIQUE(source_system, source_record_id));
+        CREATE INDEX IF NOT EXISTS anniversary_parishioner_sources_contact
+            ON anniversary_parishioner_sources(source_system, active, email, phone);
         CREATE TABLE IF NOT EXISTS anniversary_concepts(id INTEGER PRIMARY KEY, title TEXT NOT NULL,
             description TEXT DEFAULT '', alt TEXT NOT NULL, image TEXT UNIQUE NOT NULL,
             is_static INTEGER DEFAULT 0, active INTEGER DEFAULT 1, position INTEGER DEFAULT 0,
@@ -2570,18 +2578,33 @@ def create_app(config=None):
             if email or len(phone) >= 7:
                 conditions, values = [], []
                 if email:
-                    conditions.append("email=?")
-                    values.append(email)
+                    conditions.append("(p.email=? OR (s.active=1 AND s.email=?))")
+                    values.extend((email, email))
                 if len(phone) >= 7:
-                    conditions.append("phone=?")
-                    values.append(phone)
-                matches = conn.execute("""SELECT * FROM anniversary_parishioners
-                    WHERE active=1 AND (""" + " OR ".join(conditions) + ")", values).fetchall()
+                    conditions.append("(p.phone=? OR (s.active=1 AND s.phone=?))")
+                    values.extend((phone, phone))
+                matches = conn.execute("""SELECT DISTINCT p.* FROM anniversary_parishioners p
+                    LEFT JOIN anniversary_parishioner_sources s ON s.parishioner_id=p.id
+                    WHERE p.active=1 AND (""" + " OR ".join(conditions) + ")", values).fetchall()
                 unique_matches = {row["id"]: row for row in matches}
                 if len(unique_matches) == 1:
                     parishioner = next(iter(unique_matches.values()))
                 elif len(unique_matches) > 1:
                     message = "The email and phone match different parish households."
+                    if status["registration_open"]:
+                        message += " Contact Joanne Deithorn at 561-389-6660 for help."
+                    errors.append(message)
+            if not parishioner and not errors:
+                name_matches = conn.execute("""SELECT DISTINCT p.*
+                    FROM anniversary_parishioners p
+                    JOIN anniversary_parishioner_sources s ON s.parishioner_id=p.id
+                    WHERE p.active=1 AND s.active=1 AND s.source_system='food_pantry'
+                    AND s.email='' AND s.phone='' AND lower(trim(s.source_name))=lower(trim(?))""",
+                                            (name,)).fetchall()
+                if len(name_matches) == 1:
+                    parishioner = name_matches[0]
+                elif len(name_matches) > 1:
+                    message = "More than one active Food Pantry volunteer has that name."
                     if status["registration_open"]:
                         message += " Contact Joanne Deithorn at 561-389-6660 for help."
                     errors.append(message)
@@ -6487,6 +6510,108 @@ def create_app(config=None):
                             flash(message + ".", "ok")
                     except (UnicodeDecodeError, csv.Error):
                         flash("The parishioner file is not a readable UTF-8 CSV.", "error")
+            elif action == "import_food_pantry_volunteers":
+                upload = request.files.get("volunteer_csv")
+                if not upload or not upload.filename:
+                    flash("Choose the active volunteer CSV exported from the Food Pantry dashboard.", "error")
+                else:
+                    try:
+                        text = upload.stream.read().decode("utf-8-sig")
+                        reader = csv.DictReader(io.StringIO(text))
+                        normalized_headers = {
+                            (header or "").strip().lower().replace(" ", "_"): header
+                            for header in (reader.fieldnames or [])
+                        }
+
+                        def cell(row, *names):
+                            for name in names:
+                                source = normalized_headers.get(name)
+                                if source and row.get(source):
+                                    return row[source].strip()
+                            return ""
+
+                        required = {"source_system", "source_volunteer_id", "full_name", "active"}
+                        if not required.issubset(normalized_headers):
+                            flash("That file is not a Food Pantry active-volunteer export.", "error")
+                        else:
+                            parsed, invalid = [], 0
+                            for row in reader:
+                                source_system = cell(row, "source_system").casefold()
+                                source_id = cell(row, "source_volunteer_id", "source_record_id")[:80]
+                                full_name = cell(row, "full_name", "name")[:160]
+                                active = cell(row, "active").casefold() in ("1", "true", "yes", "active")
+                                email = cell(row, "email", "email_address").casefold()[:200]
+                                digits = re.sub(r"\D", "", cell(row, "phone", "phone_number", "telephone"))
+                                phone = (digits[-10:] if len(digits) >= 10 else digits)[:20]
+                                if source_system != "food_pantry" or not source_id or not full_name or not active:
+                                    invalid += 1
+                                    continue
+                                parsed.append((source_id, full_name, email, phone))
+                            if not parsed:
+                                flash("No active Food Pantry volunteers were found in that export.", "error")
+                            else:
+                                conn.execute("BEGIN IMMEDIATE")
+                                now = datetime.utcnow().isoformat(timespec="seconds")
+                                added = linked = refreshed = ambiguous = 0
+                                for source_id, full_name, email, phone in parsed:
+                                    source = conn.execute("""SELECT parishioner_id
+                                        FROM anniversary_parishioner_sources
+                                        WHERE source_system='food_pantry' AND source_record_id=?""",
+                                                          (source_id,)).fetchone()
+                                    if source:
+                                        conn.execute("""UPDATE anniversary_parishioner_sources
+                                            SET source_name=?,email=?,phone=?,active=1,max_party_size=2,
+                                                imported_at=? WHERE source_system='food_pantry'
+                                                AND source_record_id=?""",
+                                                     (full_name, email, phone, now, source_id))
+                                        conn.execute("""UPDATE anniversary_parishioners
+                                            SET household_size=MAX(household_size,2),active=1
+                                            WHERE id=?""", (source["parishioner_id"],))
+                                        refreshed += 1
+                                        continue
+                                    conditions, values = [], []
+                                    if email:
+                                        conditions.append("email=?")
+                                        values.append(email)
+                                    if len(phone) >= 7:
+                                        conditions.append("phone=?")
+                                        values.append(phone)
+                                    matches = conn.execute("""SELECT id FROM anniversary_parishioners
+                                        WHERE """ + " OR ".join(conditions), values).fetchall() if conditions else []
+                                    match_ids = {row["id"] for row in matches}
+                                    if len(match_ids) > 1:
+                                        ambiguous += 1
+                                        continue
+                                    if match_ids:
+                                        parishioner_id = next(iter(match_ids))
+                                        conn.execute("""UPDATE anniversary_parishioners
+                                            SET household_size=MAX(household_size,2),active=1
+                                            WHERE id=?""", (parishioner_id,))
+                                        linked += 1
+                                    else:
+                                        cursor = conn.execute("""INSERT INTO anniversary_parishioners
+                                            (household_name,email,phone,household_size,active,notes,created)
+                                            VALUES(?,?,?,2,1,?,?)""",
+                                                              (full_name, email, phone,
+                                                               "Food Pantry volunteer", now))
+                                        parishioner_id = cursor.lastrowid
+                                        added += 1
+                                    conn.execute("""INSERT INTO anniversary_parishioner_sources
+                                        (parishioner_id,source_system,source_record_id,source_name,email,phone,
+                                         active,max_party_size,imported_at)
+                                        VALUES(?,'food_pantry',?,?,?,?,1,2,?)""",
+                                                 (parishioner_id, source_id, full_name, email, phone, now))
+                                conn.commit()
+                                message = (f"Food Pantry volunteers imported: {added} added, "
+                                           f"{linked} matched to existing parishioners, "
+                                           f"{refreshed} existing volunteer link(s) refreshed")
+                                review = ambiguous + invalid
+                                if review:
+                                    message += f", {review} row(s) skipped for review"
+                                flash(message + ".", "ok")
+                    except (UnicodeDecodeError, csv.Error, sqlite3.Error):
+                        conn.rollback()
+                        flash("The Food Pantry volunteer file could not be imported.", "error")
             elif action == "save_parishioner":
                 parishioner_id = int(request.form.get("parishioner_id", 0))
                 row = conn.execute("SELECT id FROM anniversary_parishioners WHERE id=?", (parishioner_id,)).fetchone()
@@ -6656,6 +6781,9 @@ def create_app(config=None):
                 s.shift_date, s.start_time, x.name, x.id""").fetchall()
             parishioners = conn.execute("""SELECT p.*,
                 (SELECT COUNT(*) FROM anniversary_rsvps r WHERE r.parishioner_id=p.id) AS rsvp_count
+                ,(SELECT COUNT(*) FROM anniversary_parishioner_sources s
+                  WHERE s.parishioner_id=p.id AND s.source_system='food_pantry'
+                  AND s.active=1) AS food_pantry_volunteer_count
                 FROM anniversary_parishioners p ORDER BY p.active DESC, p.household_name, p.id""").fetchall()
             ministries = conn.execute("""SELECT m.*,
                 (SELECT COUNT(*) FROM anniversary_ministry_ideas i

@@ -376,6 +376,17 @@
     <p><button class="btn">Import parishioner list</button></p>
   </form>
 </details>
+<details class="admin-add-event">
+  <summary>Import active Food Pantry volunteers</summary>
+  <form method="post" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="import_food_pantry_volunteers">
+    <label for="volunteer-csv">Active volunteer CSV</label>
+    <input id="volunteer-csv" name="volunteer_csv" type="file" accept=".csv,text/csv" required>
+    <p class="small">Download the active-volunteer CSV from the Food Pantry volunteer dashboard, then upload it here. Each volunteer may RSVP for 1 person or for 2 people when bringing a spouse. Existing parish households are matched by email or phone and keep the larger family allowance. A volunteer without dashboard contact information can use their exact dashboard name and provide a contact method on the RSVP.</p>
+    <p><button class="btn">Import Food Pantry volunteers</button></p>
+  </form>
+</details>
 <div class="anniversary-parishioner-admin">
 {% for parishioner in parishioners %}
   <form method="post">
@@ -393,6 +404,9 @@
     <label for="household-notes-{{ parishioner.id }}">Private notes</label>
     <textarea id="household-notes-{{ parishioner.id }}" name="notes" maxlength="1000" rows="2">{{ parishioner.notes }}</textarea>
     <label><input name="active" type="checkbox" value="1" {{ 'checked' if parishioner.active }}> Active parish household</label>
+    {% if parishioner.food_pantry_volunteer_count %}
+    <p class="small"><strong>Food Pantry volunteer eligibility</strong> — volunteer may select 1 attending or 2 with spouse.</p>
+    {% endif %}
     <p class="small">{{ parishioner.rsvp_count }} priority RSVP{{ '' if parishioner.rsvp_count == 1 else 's' }} linked</p>
     <p><button class="btn">Save household</button></p>
   </form>
