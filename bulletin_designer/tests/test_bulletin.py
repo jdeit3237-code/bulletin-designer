@@ -90,7 +90,7 @@ def test_anniversary_page_is_public_with_seeded_events(app):
     history = client.get("/65th-anniversary/history")
     ministries = client.get("/65th-anniversary/ministries")
     assert rsvp.status_code == graphics.status_code == history.status_code == ministries.status_code == 200
-    assert rsvp.text.count("<form") == 2
+    assert rsvp.text.count("<form") == 4
     assert "How to register" in rsvp.text
     assert "Joanne Deithorn" in rsvp.text and "561-389-6660" in rsvp.text
     assert "anniversary-rsvp-header.webp" in rsvp.text
@@ -157,7 +157,7 @@ def test_anniversary_admin_can_revise_and_add_events(app):
     assert "Updated event name" in page and "Updated details" in page
     assert "Wednesday, September 1, 2027" in page
     assert page.count("RSVP for this event") == 3
-    assert app.test_client().get("/65th-anniversary/rsvp").text.count("<form") == 3
+    assert app.test_client().get("/65th-anniversary/rsvp").text.count("<form") == 6
 
 
 def test_anniversary_admin_can_upload_and_manage_concepts(app):
@@ -402,20 +402,25 @@ def test_anniversary_admin_can_backfill_legacy_attendee_names(app):
     assert "Legacy RSVP — enter one name per attendee." in review.text
     over_capacity = admin.post("/admin/anniversary", data={
         "action": "save_rsvp", "rsvp_id": "1", "party_count": "3",
+        "name": "Existing RSVP", "contact": "updated@example.org", "notes": "Updated note",
         "attendee_names": "Existing RSVP\nFamily Member\nAnother Member",
         "csrf": tok(admin, "/admin/anniversary"),
     }, follow_redirects=True)
     assert "would exceed the 225-person event capacity" in over_capacity.text
     saved = admin.post("/admin/anniversary", data={
         "action": "save_rsvp", "rsvp_id": "1", "party_count": "2",
-        "attendee_names": "Existing RSVP\nFamily Member",
+        "name": "Updated Registrant", "contact": "updated@example.org",
+        "attendee_names": "Updated Registrant\nFamily Member", "notes": "Updated note",
         "csrf": tok(admin, "/admin/anniversary"),
     }, follow_redirects=True)
-    assert "RSVP attendee names and count saved" in saved.text
-    assert "Existing RSVP\nFamily Member" in saved.text
+    assert "RSVP changes saved" in saved.text
+    assert "Updated Registrant\nFamily Member" in saved.text
+    assert 'value="updated@example.org"' in saved.text
     conn = sqlite3.connect(app.config["DATABASE"])
-    assert conn.execute("""SELECT party_count, attendee_names FROM anniversary_rsvps
-        WHERE id=1""").fetchone() == (2, "Existing RSVP\nFamily Member")
+    assert conn.execute("""SELECT name,contact,party_count,attendee_names,notes
+        FROM anniversary_rsvps WHERE id=1""").fetchone() == (
+            "Updated Registrant", "updated@example.org", 2,
+            "Updated Registrant\nFamily Member", "Updated note")
     conn.close()
 
 
@@ -468,6 +473,80 @@ def test_anniversary_december_28_phase_requires_registered_household(app):
     accepted = _public_rsvp(client, 1, "Rivera Family", party_count=3,
                             registrant_type="registered", email="rivera@example.org")
     assert "Your RSVP has been received" in accepted.text
+
+
+def test_anniversary_family_lookup_shows_members_and_saves_selected_attendees(app):
+    conn = sqlite3.connect(app.config["DATABASE"])
+    household_id = conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,phone,household_size,active,notes,created,first_name,last_name)
+        VALUES(?,?,?,?,1,'','2026-12-01T12:00:00',?,?)""",
+                                ("Rivera Family", "rivera@example.org", "5551112222", 3,
+                                 "Pat", "Rivera")).lastrowid
+    members = [
+        ("Pat", "Rivera", "Head"),
+        ("Alex", "Rivera", "Spouse"),
+        ("Sam", "Rivera", "Child"),
+    ]
+    member_ids = []
+    for first_name, last_name, member_type in members:
+        member_ids.append(conn.execute("""INSERT INTO anniversary_family_members
+            (parishioner_id,first_name,last_name,member_type,email,home_phone,mobile_phone,
+             registered,active,created)
+            VALUES(?,?,?,?,?,'','',1,1,'2026-12-01T12:00:00')""",
+                                       (household_id, first_name, last_name, member_type,
+                                        "rivera@example.org" if first_name == "Pat" else "")).lastrowid)
+    conn.commit()
+    conn.close()
+    app.config["ANNIVERSARY_TODAY"] = "2026-12-28"
+    client = app.test_client()
+
+    found = client.post("/65th-anniversary/events/1/family", data={
+        "email": "rivera@example.org", "phone": "", "first_name": "", "last_name": "",
+        "csrf": tok(client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Family found" in found.text
+    assert "Pat Rivera" in found.text
+    assert "Alex Rivera" in found.text
+    assert "Sam Rivera" in found.text
+    assert 'name="family_members"' in found.text
+
+    saved = client.post("/65th-anniversary/events/1/rsvp", data={
+        "name": "Alex Rivera", "email": "rivera@example.org", "phone": "",
+        "family_members": [str(member_ids[0]), str(member_ids[1])],
+        "registrant_type": "registered", "notes": "",
+        "csrf": tok(client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Your RSVP has been received" in saved.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    rsvp = conn.execute("""SELECT party_count,attendee_names,parishioner_id
+        FROM anniversary_rsvps WHERE event_id=1""").fetchone()
+    linked = conn.execute("""SELECT member_name FROM anniversary_rsvp_members
+        ORDER BY family_member_id""").fetchall()
+    conn.close()
+    assert rsvp == (2, "Pat Rivera\nAlex Rivera", household_id)
+    assert linked == [("Pat Rivera",), ("Alex Rivera",)]
+
+
+def test_anniversary_family_lookup_accepts_separate_first_and_last_name(app):
+    conn = sqlite3.connect(app.config["DATABASE"])
+    household_id = conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,phone,household_size,active,notes,created,first_name,last_name)
+        VALUES(?,?,?,1,1,'','2026-12-01T12:00:00',?,?)""",
+                                ("Chen Family", "", "", "Jordan", "Chen")).lastrowid
+    conn.execute("""INSERT INTO anniversary_family_members
+        (parishioner_id,first_name,last_name,member_type,registered,active,created)
+        VALUES(?,?,?,'Head',1,1,'2026-12-01T12:00:00')""",
+                 (household_id, "Jordan", "Chen"))
+    conn.commit()
+    conn.close()
+    app.config["ANNIVERSARY_TODAY"] = "2026-12-28"
+    client = app.test_client()
+    found = client.post("/65th-anniversary/events/1/family", data={
+        "email": "", "phone": "", "first_name": "Jordan", "last_name": "Chen",
+        "csrf": tok(client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Family found" in found.text
+    assert "Jordan Chen" in found.text
 
 
 def test_food_pantry_volunteer_import_merges_and_requires_actual_party_size(app):

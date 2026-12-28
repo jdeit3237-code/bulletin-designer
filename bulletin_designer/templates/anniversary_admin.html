@@ -467,8 +467,12 @@
   {% for rsvp in rsvps %}
     <tr>
       <td>{{ long_date(rsvp.event_date) }}{% if rsvp.event_title %}<br>{{ rsvp.event_title }}{% endif %}</td>
-      <td>{{ rsvp.name }}</td>
-      <td>{{ rsvp.contact }}</td>
+      <td><label class="sr-only" for="rsvp-name-{{ rsvp.id }}">Registrant name</label>
+        <input form="rsvp-edit-{{ rsvp.id }}" id="rsvp-name-{{ rsvp.id }}" name="name"
+               type="text" maxlength="120" value="{{ rsvp.name }}" required></td>
+      <td><label class="sr-only" for="rsvp-contact-{{ rsvp.id }}">Registrant contact</label>
+        <input form="rsvp-edit-{{ rsvp.id }}" id="rsvp-contact-{{ rsvp.id }}" name="contact"
+               type="text" maxlength="240" value="{{ rsvp.contact }}" required></td>
       <td><label class="sr-only" for="rsvp-count-{{ rsvp.id }}">Attending count for {{ rsvp.name }}</label>
         <input form="rsvp-edit-{{ rsvp.id }}" id="rsvp-count-{{ rsvp.id }}" name="party_count"
                type="number" min="1" max="225" value="{{ rsvp.party_count }}" required></td>
@@ -477,14 +481,16 @@
                   rows="{{ [rsvp.party_count, 2]|max }}" required
                   placeholder="One attendee per line">{{ rsvp.attendee_names }}</textarea>
         {% if not rsvp.attendee_names %}<span class="small">Legacy RSVP — enter one name per attendee.</span>{% endif %}</td>
-      <td>{{ rsvp.notes or '—' }}</td>
+      <td><label class="sr-only" for="rsvp-notes-{{ rsvp.id }}">RSVP notes</label>
+        <textarea form="rsvp-edit-{{ rsvp.id }}" id="rsvp-notes-{{ rsvp.id }}" name="notes"
+                  maxlength="2000" rows="2">{{ rsvp.notes }}</textarea></td>
       <td>{{ rsvp.created[:10] }}</td>
       <td>
         <form id="rsvp-edit-{{ rsvp.id }}" method="post">
           <input type="hidden" name="csrf" value="{{ csrf() }}">
           <input type="hidden" name="action" value="save_rsvp">
           <input type="hidden" name="rsvp_id" value="{{ rsvp.id }}">
-          <button class="btn">Save names</button>
+          <button class="btn">Save RSVP</button>
         </form>
         <form method="post" onsubmit="return confirm('Delete this RSVP?');">
           <input type="hidden" name="csrf" value="{{ csrf() }}">

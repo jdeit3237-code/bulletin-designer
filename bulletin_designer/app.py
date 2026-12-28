@@ -670,6 +670,19 @@ def create_app(config=None):
             first_name TEXT NOT NULL DEFAULT '', last_name TEXT NOT NULL DEFAULT '');
         CREATE INDEX IF NOT EXISTS anniversary_parishioners_email ON anniversary_parishioners(email, active);
         CREATE INDEX IF NOT EXISTS anniversary_parishioners_phone ON anniversary_parishioners(phone, active);
+        CREATE TABLE IF NOT EXISTS anniversary_family_members(id INTEGER PRIMARY KEY,
+            parishioner_id INTEGER NOT NULL, external_member_id TEXT DEFAULT '',
+            first_name TEXT NOT NULL, last_name TEXT DEFAULT '', member_type TEXT DEFAULT '',
+            email TEXT DEFAULT '', home_phone TEXT DEFAULT '', mobile_phone TEXT DEFAULT '',
+            registered INTEGER DEFAULT 1, active INTEGER DEFAULT 1, family_group TEXT DEFAULT '',
+            access_level TEXT NOT NULL DEFAULT 'none', user_id INTEGER, created TEXT NOT NULL);
+        CREATE UNIQUE INDEX IF NOT EXISTS anniversary_family_member_external
+            ON anniversary_family_members(external_member_id) WHERE external_member_id<>'';
+        CREATE INDEX IF NOT EXISTS anniversary_family_member_household
+            ON anniversary_family_members(parishioner_id, active, registered, last_name, first_name);
+        CREATE TABLE IF NOT EXISTS anniversary_rsvp_members(rsvp_id INTEGER NOT NULL,
+            family_member_id INTEGER NOT NULL, member_name TEXT NOT NULL,
+            PRIMARY KEY(rsvp_id, family_member_id));
         CREATE TABLE IF NOT EXISTS anniversary_parishioner_sources(id INTEGER PRIMARY KEY,
             parishioner_id INTEGER NOT NULL, source_system TEXT NOT NULL,
             source_record_id TEXT NOT NULL, source_name TEXT NOT NULL,
@@ -2328,6 +2341,21 @@ def create_app(config=None):
             events.append(event)
         return events
 
+    def anniversary_parishioner_with_priority(conn, parishioner_id):
+        return conn.execute("""SELECT p.*,
+            MAX(p.household_size, COALESCE((SELECT SUM(s.max_party_size)
+                FROM anniversary_parishioner_sources s
+                WHERE s.parishioner_id=p.id AND s.active=1),0)) AS priority_party_size
+            FROM anniversary_parishioners p
+            WHERE p.id=? AND p.active=1""", (parishioner_id,)).fetchone()
+
+    def anniversary_family_members(conn, parishioner_id):
+        return conn.execute("""SELECT * FROM anniversary_family_members
+            WHERE parishioner_id=? AND active=1 AND registered=1
+            ORDER BY CASE member_type
+                WHEN 'Head' THEN 0 WHEN 'Husband' THEN 1 WHEN 'Wife' THEN 2 ELSE 3 END,
+                last_name, first_name, id""", (parishioner_id,)).fetchall()
+
     @app.route("/65th-anniversary")
     def anniversary():
         events = anniversary_events_with_status(db())
@@ -2335,9 +2363,77 @@ def create_app(config=None):
 
     @app.route("/65th-anniversary/rsvp")
     def anniversary_rsvp_page():
-        events = anniversary_events_with_status(db())
+        conn = db()
+        events = anniversary_events_with_status(conn)
+        verified = session.get("anniversary_verified_families") or {}
+        family_by_event = {}
+        for event in events:
+            household_id = verified.get(str(event["id"]))
+            if not household_id:
+                continue
+            household = anniversary_parishioner_with_priority(conn, household_id)
+            if household:
+                family_by_event[event["id"]] = {
+                    "household": household,
+                    "members": anniversary_family_members(conn, household_id),
+                }
         return render_template("anniversary_rsvp.html", events=events,
+                               family_by_event=family_by_event,
                                show_rsvp_help=any(event["registration_open"] for event in events))
+
+    @app.route("/65th-anniversary/events/<int:event_id>/family", methods=["POST"])
+    def anniversary_family_lookup(event_id):
+        conn = db()
+        event = conn.execute("""SELECT * FROM anniversary_events
+            WHERE id=? AND published=1""", (event_id,)).fetchone()
+        if not event:
+            abort(404)
+        status = anniversary_event_status(conn, event)
+        if not status["accepting_submissions"]:
+            flash("Anniversary registration has not opened yet.", "error")
+            return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
+
+        email = request.form.get("email", "").strip().lower()[:200]
+        phone = re.sub(r"\D", "", request.form.get("phone", ""))
+        phone = (phone[-10:] if len(phone) >= 10 else phone)[:20]
+        first_name = request.form.get("first_name", "").strip()[:80]
+        last_name = request.form.get("last_name", "").strip()[:80]
+        conditions, values = [], []
+        if email:
+            conditions.append("(p.email=? OR m.email=? OR (s.active=1 AND s.email=?))")
+            values.extend((email, email, email))
+        if len(phone) >= 7:
+            conditions.append("""(p.phone=? OR m.home_phone=? OR m.mobile_phone=?
+                OR (s.active=1 AND s.phone=?))""")
+            values.extend((phone, phone, phone, phone))
+        if first_name and last_name:
+            conditions.append("""((lower(trim(p.first_name))=lower(trim(?))
+                AND lower(trim(p.last_name))=lower(trim(?)))
+                OR (lower(trim(m.first_name))=lower(trim(?))
+                AND lower(trim(m.last_name))=lower(trim(?)))
+                OR lower(trim(s.source_name))=lower(trim(?)))""")
+            values.extend((first_name, last_name, first_name, last_name,
+                           f"{first_name} {last_name}"))
+        if not conditions:
+            flash("Enter an email, phone number, or both first and last name.", "error")
+            return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
+
+        matches = conn.execute("""SELECT DISTINCT p.id
+            FROM anniversary_parishioners p
+            LEFT JOIN anniversary_family_members m ON m.parishioner_id=p.id
+            LEFT JOIN anniversary_parishioner_sources s ON s.parishioner_id=p.id
+            WHERE p.active=1 AND (""" + " OR ".join(conditions) + ")", values).fetchall()
+        if len(matches) != 1:
+            message = "No single active parish family matched that information."
+            if status["registration_open"]:
+                message += " Check the entry or contact Joanne Deithorn at 561-389-6660 for help."
+            flash(message, "error")
+        else:
+            verified = dict(session.get("anniversary_verified_families") or {})
+            verified[str(event_id)] = matches[0]["id"]
+            session["anniversary_verified_families"] = verified
+            flash("Family found. Select each family member who will attend.", "ok")
+        return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
 
     @app.route("/65th-anniversary/graphics")
     def anniversary_graphics():
@@ -2565,7 +2661,54 @@ def create_app(config=None):
         attendee_names = [line.strip() for line in request.form.get("attendee_names", "").splitlines()
                           if line.strip()]
         requested_type = request.form.get("registrant_type", "").strip()
+        verified_household_id = (session.get("anniversary_verified_families") or {}).get(
+            str(event_id))
+        family_member_ids = []
+        for value in request.form.getlist("family_members"):
+            try:
+                family_member_ids.append(int(value))
+            except ValueError:
+                pass
+        family_selection = bool(verified_household_id)
+        family_has_members = False
+        selected_family_members = []
         errors = []
+        if family_selection:
+            household = anniversary_parishioner_with_priority(conn, verified_household_id)
+            if not household:
+                errors.append("Find your active parish family again before submitting.")
+            else:
+                email = email or household["email"]
+                phone = phone or household["phone"]
+                contact = " / ".join(part for part in (email, phone) if part)
+                requested_type = "registered"
+                family_has_members = bool(conn.execute("""SELECT 1
+                    FROM anniversary_family_members WHERE parishioner_id=? LIMIT 1""",
+                                                       (verified_household_id,)).fetchone())
+                if family_has_members:
+                    unique_member_ids = list(dict.fromkeys(family_member_ids))
+                    if unique_member_ids:
+                        placeholders = ",".join("?" * len(unique_member_ids))
+                        selected_family_members = conn.execute(f"""SELECT *
+                            FROM anniversary_family_members
+                            WHERE parishioner_id=? AND active=1 AND registered=1
+                            AND id IN ({placeholders})
+                            ORDER BY CASE member_type
+                                WHEN 'Head' THEN 0 WHEN 'Husband' THEN 1
+                                WHEN 'Wife' THEN 2 ELSE 3 END,
+                                last_name, first_name, id""",
+                                                               [verified_household_id,
+                                                                *unique_member_ids]).fetchall()
+                    if (not selected_family_members
+                            or len(selected_family_members) != len(unique_member_ids)
+                            or len(unique_member_ids) != len(family_member_ids)):
+                        errors.append("Select at least one listed family member who will attend.")
+                    else:
+                        attendee_names = [" ".join(part for part in (
+                            member["first_name"], member["last_name"]) if part).strip()
+                                          for member in selected_family_members]
+                        party_count = len(attendee_names)
+                        raw_count = str(party_count)
         if len(name) < 2 or len(name) > 120:
             errors.append("Enter your name (2 to 120 characters).")
         if not email and len(phone) < 7:
@@ -2596,8 +2739,9 @@ def create_app(config=None):
             if not status["accepting_submissions"]:
                 errors.append("Anniversary registration opens December 28, 2026 for registered parishioners.")
 
-            parishioner = None
-            if email or len(phone) >= 7:
+            parishioner = (anniversary_parishioner_with_priority(
+                conn, verified_household_id) if verified_household_id else None)
+            if not parishioner and (email or len(phone) >= 7):
                 conditions, values = [], []
                 if email:
                     conditions.append("(p.email=? OR (s.active=1 AND s.email=?))")
@@ -2663,7 +2807,10 @@ def create_app(config=None):
                     errors.append(f"During household priority registration, this RSVP is limited to {party_limit} registered family member(s).")
             if len(attendee_names) != party_count:
                 errors.append("List the full name of every attendee, including yourself, one person per line.")
-            elif attendee_names[0].casefold() != name.casefold():
+            elif family_has_members and name.casefold() not in {
+                    attendee_name.casefold() for attendee_name in attendee_names}:
+                errors.append("The person submitting the RSVP must be one of the selected family members.")
+            elif not family_has_members and attendee_names[0].casefold() != name.casefold():
                 errors.append("The first attendee name must be the person submitting the RSVP.")
             if parishioner and conn.execute("""SELECT 1 FROM anniversary_rsvps
                     WHERE event_id=? AND parishioner_id=?""", (event_id, parishioner["id"])).fetchone():
@@ -2690,9 +2837,15 @@ def create_app(config=None):
                     (event_id,name,contact,party_count,notes,created,parishioner_id,
                      attendee_names,registrant_type) VALUES(?,?,?,?,?,?,?,?,?)""", values)
             else:
-                conn.execute("""INSERT INTO anniversary_rsvps
+                cursor = conn.execute("""INSERT INTO anniversary_rsvps
                     (event_id,name,contact,party_count,notes,created,parishioner_id,
                      attendee_names,registrant_type) VALUES(?,?,?,?,?,?,?,?,?)""", values)
+                for member in selected_family_members:
+                    member_name = " ".join(part for part in (
+                        member["first_name"], member["last_name"]) if part).strip()
+                    conn.execute("""INSERT INTO anniversary_rsvp_members
+                        (rsvp_id,family_member_id,member_name) VALUES(?,?,?)""",
+                                 (cursor.lastrowid, member["id"], member_name))
             conn.commit()
         except sqlite3.OperationalError:
             conn.rollback()
@@ -2703,6 +2856,10 @@ def create_app(config=None):
             flash(f"The event does not have enough remaining places for your full party. You are on the waiting list and are not counted in the 225 confirmed attendees. If space becomes available, we will contact you at {contact}.", "ok")
         else:
             flash("Thank you. Your RSVP has been received.", "ok")
+        if verified_household_id:
+            verified = dict(session.get("anniversary_verified_families") or {})
+            verified.pop(str(event_id), None)
+            session["anniversary_verified_families"] = verified
         return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
 
     @app.route("/")
@@ -6263,6 +6420,9 @@ def create_app(config=None):
                 flash("Anniversary event saved.", "ok")
             elif action == "save_rsvp":
                 rsvp_id = int(request.form.get("rsvp_id", 0))
+                name = request.form.get("name", "").strip()[:120]
+                contact = request.form.get("contact", "").strip()[:240]
+                notes = request.form.get("notes", "").strip()[:2000]
                 try:
                     party_count = int(request.form.get("party_count", 0))
                 except ValueError:
@@ -6279,7 +6439,13 @@ def create_app(config=None):
                 confirmed_elsewhere = conn.execute("""SELECT COALESCE(SUM(party_count),0)
                     FROM anniversary_rsvps WHERE event_id=? AND id<>?""",
                                                    (rsvp["event_id"], rsvp_id)).fetchone()[0]
-                if party_count < 1 or party_count > ANNIVERSARY_CAPACITY:
+                if not name:
+                    conn.rollback()
+                    flash("Enter the registrant's name.", "error")
+                elif not contact:
+                    conn.rollback()
+                    flash("Enter an email address or phone number for the registrant.", "error")
+                elif party_count < 1 or party_count > ANNIVERSARY_CAPACITY:
                     conn.rollback()
                     flash("Enter an attending count from 1 to 225.", "error")
                 elif len(attendee_names) != party_count:
@@ -6290,10 +6456,11 @@ def create_app(config=None):
                     flash("That change would exceed the 225-person event capacity.", "error")
                 else:
                     conn.execute("""UPDATE anniversary_rsvps
-                        SET party_count=?, attendee_names=? WHERE id=?""",
-                                 (party_count, "\n".join(attendee_names), rsvp_id))
+                        SET name=?,contact=?,party_count=?,attendee_names=?,notes=? WHERE id=?""",
+                                 (name, contact, party_count, "\n".join(attendee_names),
+                                  notes, rsvp_id))
                     conn.commit()
-                    flash("RSVP attendee names and count saved.", "ok")
+                    flash("RSVP changes saved.", "ok")
             elif action == "delete_rsvp":
                 conn.execute("DELETE FROM anniversary_rsvps WHERE id=?", (int(request.form.get("rsvp_id", 0)),))
                 conn.commit()
