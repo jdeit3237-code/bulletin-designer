@@ -76,6 +76,11 @@
           <input type="hidden" name="csrf" value="{{ csrf() }}">
           <input type="hidden" name="registrant_type" value="registered">
           <h3>{{ family.household.household_name }}</h3>
+          <p>
+            <button class="btn secondary" type="submit"
+                    formaction="{{ url_for('anniversary_family_reset', event_id=event.id) }}"
+                    formmethod="post">Not your family? Start over</button>
+          </p>
           <label for="name-{{ event.id }}">Your full name</label>
           <input id="name-{{ event.id }}" name="name" type="text" maxlength="120" autocomplete="name" required>
           <label for="email-{{ event.id }}">Current email address</label>

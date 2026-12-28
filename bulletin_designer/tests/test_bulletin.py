@@ -549,6 +549,31 @@ def test_anniversary_family_lookup_accepts_separate_first_and_last_name(app):
     assert "Jordan Chen" in found.text
 
 
+def test_anniversary_family_lookup_can_start_over(app):
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,phone,household_size,active,notes,created,first_name,last_name)
+        VALUES(?,?,?,1,1,'','2026-12-01T12:00:00',?,?)""",
+                 ("Wrong Family", "wrong@example.org", "", "Wrong", "Family"))
+    conn.commit()
+    conn.close()
+    app.config["ANNIVERSARY_TODAY"] = "2026-12-28"
+    client = app.test_client()
+    found = client.post("/65th-anniversary/events/1/family", data={
+        "email": "wrong@example.org", "phone": "", "first_name": "", "last_name": "",
+        "csrf": tok(client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Wrong Family" in found.text
+    assert "Not your family? Start over" in found.text
+
+    reset = client.post("/65th-anniversary/events/1/family/reset", data={
+        "csrf": tok(client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Family selection cleared" in reset.text
+    assert "Find your parish family" in reset.text
+    assert "Not your family? Start over" not in reset.text
+
+
 def test_food_pantry_volunteer_import_merges_and_requires_actual_party_size(app):
     conn = sqlite3.connect(app.config["DATABASE"])
     conn.execute("""INSERT INTO anniversary_parishioners

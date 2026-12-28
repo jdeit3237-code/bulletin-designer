@@ -2435,6 +2435,18 @@ def create_app(config=None):
             flash("Family found. Select each family member who will attend.", "ok")
         return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
 
+    @app.route("/65th-anniversary/events/<int:event_id>/family/reset", methods=["POST"])
+    def anniversary_family_reset(event_id):
+        event = db().execute("""SELECT id FROM anniversary_events
+            WHERE id=? AND published=1""", (event_id,)).fetchone()
+        if not event:
+            abort(404)
+        verified = dict(session.get("anniversary_verified_families") or {})
+        verified.pop(str(event_id), None)
+        session["anniversary_verified_families"] = verified
+        flash("Family selection cleared. Search again using the correct information.", "ok")
+        return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
+
     @app.route("/65th-anniversary/graphics")
     def anniversary_graphics():
         conn = db()
