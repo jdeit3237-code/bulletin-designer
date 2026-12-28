@@ -17,7 +17,7 @@
       <li>Choose the event you plan to attend.</li>
       <li>Select whether you are a registered parishioner, non-registered parishioner, or guest/visitor. Options appear when each registration phase opens.</li>
       <li>Enter your own full name and an email address or phone number.</li>
-      <li>Enter the total number attending. Beginning January 4, list yourself first and then every family member, one person per line.</li>
+      <li>Enter the total number attending, then list yourself first and every family member or spouse, one person per line.</li>
       <li>Review the names and count, then select <strong>Send RSVP</strong>. Your place is not reserved until the confirmation message appears.</li>
     </ol>
     <p><strong>Need help?</strong> Contact Joanne Deithorn at <a href="tel:+15613896660">561-389-6660</a>.</p>
@@ -72,11 +72,9 @@
         {% if event.remaining > 0 %}
         <p class="small">If your full party does not fit in the {{ event.remaining }} remaining place{{ '' if event.remaining == 1 else 's' }}, the entire party will be added to the waiting list.</p>
         {% endif %}
-        {% if event.phase in ('non_registered', 'public') %}
         <label for="attendees-{{ event.id }}">Full names of everyone attending</label>
         <textarea id="attendees-{{ event.id }}" name="attendee_names" maxlength="4000" rows="5" required></textarea>
-        <p class="small">Enter yourself first, then each family member, one person per line. The number of names must match the number attending.</p>
-        {% endif %}
+        <p class="small">Enter yourself first, then each family member or spouse, one person per line. The number of names must match the number attending.</p>
         <label for="notes-{{ event.id }}">Notes (optional)</label>
         <textarea id="notes-{{ event.id }}" name="notes" maxlength="2000" rows="4"></textarea>
         <p><button class="btn">{{ 'Join waiting list for' if event.remaining == 0 else 'Send RSVP for' }} {{ long_date(event.event_date) }}</button></p>

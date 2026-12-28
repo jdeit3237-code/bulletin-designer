@@ -327,9 +327,9 @@ def test_anniversary_volunteer_calendar_shows_projects_hours_and_capacity(app):
 def test_anniversary_priority_rsvp_matches_imported_active_households(app):
     admin = setup_admin(app)
     csv_data = (
-        "household_name,email,phone,household_size,notes\n"
-        "Rivera Family,rivera@example.org,(555) 111-2222,3,Active household\n"
-        "Chen Family,chen@example.org,555-333-4444,2,\n"
+        "household_name,first_name,last_name,email,phone,household_size,notes\n"
+        "Rivera Family,Pat,Rivera,rivera@example.org,(555) 111-2222,3,Active household\n"
+        "Chen Family,Alex,Chen,chen@example.org,555-333-4444,2,\n"
     ).encode()
     imported = admin.post("/admin/anniversary", data={
         "action": "import_parishioners", "replace": "1",
@@ -338,6 +338,7 @@ def test_anniversary_priority_rsvp_matches_imported_active_households(app):
     }, content_type="multipart/form-data", follow_redirects=True)
     assert "2 added" in imported.text
     assert "Rivera Family" in imported.text and "5551112222" in imported.text
+    assert 'value="Rivera"' in imported.text and 'value="Pat"' in imported.text
 
     app.config["ANNIVERSARY_TODAY"] = "2026-12-28"
     public = app.test_client()
@@ -352,18 +353,21 @@ def test_anniversary_priority_rsvp_matches_imported_active_households(app):
 
     too_many = public.post("/65th-anniversary/events/1/rsvp", data={
         "name": "Rivera Family", "email": "rivera@example.org", "phone": "",
-        "party_count": "4", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+        "party_count": "4", "attendee_names": "Rivera Family\nTwo\nThree\nFour",
+        "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
     assert "limited to 3 registered family member(s)" in too_many.text
 
     accepted = public.post("/65th-anniversary/events/1/rsvp", data={
         "name": "Rivera Family", "email": "", "phone": "555-111-2222",
-        "party_count": "3", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+        "party_count": "3", "attendee_names": "Rivera Family\nRivera Two\nRivera Three",
+        "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
     assert "Your RSVP has been received" in accepted.text
     duplicate = public.post("/65th-anniversary/events/1/rsvp", data={
         "name": "Rivera Family", "email": "rivera@example.org", "phone": "",
-        "party_count": "3", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+        "party_count": "3", "attendee_names": "Rivera Family\nRivera Two\nRivera Three",
+        "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
     assert "already has an RSVP" in duplicate.text
 
@@ -390,19 +394,48 @@ def _insert_anniversary_rsvp(app, party_count, event_id=1):
     conn.close()
 
 
+def test_anniversary_admin_can_backfill_legacy_attendee_names(app):
+    _insert_anniversary_rsvp(app, 2)
+    _insert_anniversary_rsvp(app, 223)
+    admin = setup_admin(app)
+    review = admin.get("/admin/anniversary")
+    assert "Legacy RSVP — enter one name per attendee." in review.text
+    over_capacity = admin.post("/admin/anniversary", data={
+        "action": "save_rsvp", "rsvp_id": "1", "party_count": "3",
+        "attendee_names": "Existing RSVP\nFamily Member\nAnother Member",
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, follow_redirects=True)
+    assert "would exceed the 225-person event capacity" in over_capacity.text
+    saved = admin.post("/admin/anniversary", data={
+        "action": "save_rsvp", "rsvp_id": "1", "party_count": "2",
+        "attendee_names": "Existing RSVP\nFamily Member",
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, follow_redirects=True)
+    assert "RSVP attendee names and count saved" in saved.text
+    assert "Existing RSVP\nFamily Member" in saved.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT party_count, attendee_names FROM anniversary_rsvps
+        WHERE id=1""").fetchone() == (2, "Existing RSVP\nFamily Member")
+    conn.close()
+
+
 def _public_rsvp(client, event_id, name, party_count=1, registrant_type="guest",
                  attendee_names=None, email=None):
     path = "/65th-anniversary/rsvp"
     client.get(path)
     with client.session_transaction() as current_session:
         csrf = current_session["csrf"]
+    if attendee_names is None:
+        attendee_names = "\n".join(
+            [name] + [f"Additional Attendee {index}" for index in range(2, party_count + 1)]
+        )
     return client.post(f"/65th-anniversary/events/{event_id}/rsvp", data={
         "name": name,
         "email": email or f"{re.sub(r'[^a-z0-9]', '', name.lower())}@example.org",
         "phone": "",
         "party_count": str(party_count),
         "registrant_type": registrant_type,
-        "attendee_names": attendee_names if attendee_names is not None else name,
+        "attendee_names": attendee_names,
         "notes": "",
         "csrf": csrf,
     }, follow_redirects=True)
@@ -469,6 +502,8 @@ def test_food_pantry_volunteer_import_merges_and_requires_actual_party_size(app)
         WHERE household_name='Jordan Volunteer'""").fetchone()
     assert existing == (4, "parish@example.org")
     assert new == (2, "jordan-old@example.org")
+    assert conn.execute("""SELECT first_name,last_name FROM anniversary_parishioners
+        WHERE household_name='Jordan Volunteer'""").fetchone() == ("Jordan", "Volunteer")
     assert conn.execute("SELECT COUNT(*) FROM anniversary_parishioner_sources").fetchone()[0] == 3
     assert conn.execute("SELECT COUNT(*) FROM anniversary_parishioners").fetchone()[0] == 3
     conn.close()
@@ -493,6 +528,17 @@ def test_food_pantry_volunteer_import_merges_and_requires_actual_party_size(app)
         WHERE source_record_id='101'""").fetchone()[0] == "alex-new@example.org"
     conn.close()
 
+    second_household_volunteer = (
+        "source_system,source_volunteer_id,full_name,email,phone,active\n"
+        "food_pantry,105,Second Household Volunteer,parish@example.org,555-111-2222,true\n"
+    ).encode()
+    linked_again = admin.post("/admin/anniversary", data={
+        "action": "import_food_pantry_volunteers",
+        "volunteer_csv": (io.BytesIO(second_household_volunteer), "active-volunteers.csv"),
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "0 added, 1 matched to existing parishioners" in linked_again.text
+
     app.config["ANNIVERSARY_TODAY"] = "2026-12-28"
     public = app.test_client()
     page = public.get("/65th-anniversary/rsvp")
@@ -500,11 +546,13 @@ def test_food_pantry_volunteer_import_merges_and_requires_actual_party_size(app)
     accepted = _public_rsvp(public, 1, "Alex Volunteer", party_count=2,
                             registrant_type="registered", email="alex-new@example.org")
     assert "Your RSVP has been received" in accepted.text
-    too_many = _public_rsvp(public, 2, "Alex Volunteer", party_count=3,
+    shared_household = _public_rsvp(public, 2, "Alex Volunteer", party_count=4,
                             registrant_type="registered", email="alex-new@example.org")
-    assert "limited to 4 registered family member(s)" not in too_many.text
-    assert "limited to 4" not in too_many.text
-    assert "Your RSVP has been received" in too_many.text
+    assert "Your RSVP has been received" in shared_household.text
+    shared_household_too_many = _public_rsvp(public, 2, "Alex Volunteer", party_count=5,
+                                             registrant_type="registered",
+                                             email="alex-new@example.org")
+    assert "limited to 4 registered family member(s)" in shared_household_too_many.text
 
     new_too_many = _public_rsvp(public, 2, "Jordan Volunteer", party_count=3,
                                 registrant_type="registered", email="jordan-new@example.org")

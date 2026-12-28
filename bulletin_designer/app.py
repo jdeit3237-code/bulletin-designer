@@ -666,7 +666,8 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS anniversary_parishioners(id INTEGER PRIMARY KEY,
             household_name TEXT NOT NULL, email TEXT DEFAULT '', phone TEXT DEFAULT '',
             household_size INTEGER NOT NULL DEFAULT 1, active INTEGER DEFAULT 1,
-            notes TEXT DEFAULT '', created TEXT NOT NULL);
+            notes TEXT DEFAULT '', created TEXT NOT NULL,
+            first_name TEXT NOT NULL DEFAULT '', last_name TEXT NOT NULL DEFAULT '');
         CREATE INDEX IF NOT EXISTS anniversary_parishioners_email ON anniversary_parishioners(email, active);
         CREATE INDEX IF NOT EXISTS anniversary_parishioners_phone ON anniversary_parishioners(phone, active);
         CREATE TABLE IF NOT EXISTS anniversary_parishioner_sources(id INTEGER PRIMARY KEY,
@@ -741,6 +742,11 @@ def create_app(config=None):
             conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN attendee_names TEXT NOT NULL DEFAULT ''")
         if "registrant_type" not in rsvp_cols:
             conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN registrant_type TEXT NOT NULL DEFAULT ''")
+        parishioner_cols = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_parishioners)")}
+        if "first_name" not in parishioner_cols:
+            conn.execute("ALTER TABLE anniversary_parishioners ADD COLUMN first_name TEXT NOT NULL DEFAULT ''")
+        if "last_name" not in parishioner_cols:
+            conn.execute("ALTER TABLE anniversary_parishioners ADD COLUMN last_name TEXT NOT NULL DEFAULT ''")
         if "deleted" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_concepts)")}:
             conn.execute("ALTER TABLE anniversary_concepts ADD COLUMN deleted INTEGER DEFAULT 0")
         for slug, title, weekly, pages, hint in DEFAULT_SECTIONS:
@@ -2583,7 +2589,11 @@ def create_app(config=None):
                 if len(phone) >= 7:
                     conditions.append("(p.phone=? OR (s.active=1 AND s.phone=?))")
                     values.extend((phone, phone))
-                matches = conn.execute("""SELECT DISTINCT p.* FROM anniversary_parishioners p
+                matches = conn.execute("""SELECT DISTINCT p.*,
+                    MAX(p.household_size, COALESCE((SELECT SUM(s2.max_party_size)
+                        FROM anniversary_parishioner_sources s2
+                        WHERE s2.parishioner_id=p.id AND s2.active=1),0)) AS priority_party_size
+                    FROM anniversary_parishioners p
                     LEFT JOIN anniversary_parishioner_sources s ON s.parishioner_id=p.id
                     WHERE p.active=1 AND (""" + " OR ".join(conditions) + ")", values).fetchall()
                 unique_matches = {row["id"]: row for row in matches}
@@ -2595,7 +2605,10 @@ def create_app(config=None):
                         message += " Contact Joanne Deithorn at 561-389-6660 for help."
                     errors.append(message)
             if not parishioner and not errors:
-                name_matches = conn.execute("""SELECT DISTINCT p.*
+                name_matches = conn.execute("""SELECT DISTINCT p.*,
+                    MAX(p.household_size, COALESCE((SELECT SUM(s2.max_party_size)
+                        FROM anniversary_parishioner_sources s2
+                        WHERE s2.parishioner_id=p.id AND s2.active=1),0)) AS priority_party_size
                     FROM anniversary_parishioners p
                     JOIN anniversary_parishioner_sources s ON s.parishioner_id=p.id
                     WHERE p.active=1 AND s.active=1 AND s.source_system='food_pantry'
@@ -2628,13 +2641,14 @@ def create_app(config=None):
                 errors.append("Registered parishioner RSVPs must use an email or phone number on the active parish list.")
             if registrant_type == "non_registered" and parishioner:
                 errors.append("This contact matches an active parish household. Select registered parishioner.")
-            if status["phase"] == "registered" and parishioner and party_count > parishioner["household_size"]:
-                errors.append(f"During household priority registration, this RSVP is limited to {parishioner['household_size']} registered family member(s).")
-            if status["phase"] in ("non_registered", "public"):
-                if len(attendee_names) != party_count:
-                    errors.append("List the full name of every attendee, including yourself, one person per line.")
-                elif attendee_names[0].casefold() != name.casefold():
-                    errors.append("The first attendee name must be the person submitting the RSVP.")
+            if status["phase"] == "registered" and parishioner:
+                party_limit = parishioner["priority_party_size"]
+                if party_count > party_limit:
+                    errors.append(f"During household priority registration, this RSVP is limited to {party_limit} registered family member(s).")
+            if len(attendee_names) != party_count:
+                errors.append("List the full name of every attendee, including yourself, one person per line.")
+            elif attendee_names[0].casefold() != name.casefold():
+                errors.append("The first attendee name must be the person submitting the RSVP.")
             if parishioner and conn.execute("""SELECT 1 FROM anniversary_rsvps
                     WHERE event_id=? AND parishioner_id=?""", (event_id, parishioner["id"])).fetchone():
                 message = "This parish household already has an RSVP for this event."
@@ -6231,6 +6245,39 @@ def create_app(config=None):
                                   1 if request.form.get("published") else 0, event_id))
                 conn.commit()
                 flash("Anniversary event saved.", "ok")
+            elif action == "save_rsvp":
+                rsvp_id = int(request.form.get("rsvp_id", 0))
+                try:
+                    party_count = int(request.form.get("party_count", 0))
+                except ValueError:
+                    party_count = 0
+                attendee_names = [line.strip() for line in
+                                  request.form.get("attendee_names", "").splitlines()
+                                  if line.strip()]
+                conn.execute("BEGIN IMMEDIATE")
+                rsvp = conn.execute("SELECT * FROM anniversary_rsvps WHERE id=?",
+                                    (rsvp_id,)).fetchone()
+                if not rsvp:
+                    conn.rollback()
+                    abort(404)
+                confirmed_elsewhere = conn.execute("""SELECT COALESCE(SUM(party_count),0)
+                    FROM anniversary_rsvps WHERE event_id=? AND id<>?""",
+                                                   (rsvp["event_id"], rsvp_id)).fetchone()[0]
+                if party_count < 1 or party_count > ANNIVERSARY_CAPACITY:
+                    conn.rollback()
+                    flash("Enter an attending count from 1 to 225.", "error")
+                elif len(attendee_names) != party_count:
+                    conn.rollback()
+                    flash("Enter one attendee name per person attending.", "error")
+                elif confirmed_elsewhere + party_count > ANNIVERSARY_CAPACITY:
+                    conn.rollback()
+                    flash("That change would exceed the 225-person event capacity.", "error")
+                else:
+                    conn.execute("""UPDATE anniversary_rsvps
+                        SET party_count=?, attendee_names=? WHERE id=?""",
+                                 (party_count, "\n".join(attendee_names), rsvp_id))
+                    conn.commit()
+                    flash("RSVP attendee names and count saved.", "ok")
             elif action == "delete_rsvp":
                 conn.execute("DELETE FROM anniversary_rsvps WHERE id=?", (int(request.form.get("rsvp_id", 0)),))
                 conn.commit()
@@ -6461,7 +6508,12 @@ def create_app(config=None):
                             return ""
                         parsed, skipped = [], 0
                         for row in reader:
-                            household_name = cell(row, "household_name", "family_name", "name", "household")[:160]
+                            first_name = cell(row, "first_name", "first", "given_name")[:80]
+                            last_name = cell(row, "last_name", "last", "surname", "family_name")[:80]
+                            household_name = cell(row, "household_name", "name", "household")[:160]
+                            if not household_name and (first_name or last_name):
+                                household_name = " ".join(part for part in
+                                                          (first_name, last_name) if part)[:160]
                             email = cell(row, "email", "email_address").lower()[:200]
                             digits = re.sub(r"\D", "", cell(row, "phone", "phone_number", "telephone"))
                             phone = (digits[-10:] if len(digits) >= 10 else digits)[:20]
@@ -6473,7 +6525,8 @@ def create_app(config=None):
                             if not household_name or (not email and len(phone) < 7) or household_size < 1 or household_size > 50:
                                 skipped += 1
                                 continue
-                            parsed.append((household_name, email, phone, household_size, notes))
+                            parsed.append((household_name, first_name, last_name,
+                                           email, phone, household_size, notes))
                         if not parsed:
                             flash("No valid parish households were found. Include household_name, email or phone, and household_size columns.", "error")
                         else:
@@ -6481,7 +6534,7 @@ def create_app(config=None):
                                 conn.execute("UPDATE anniversary_parishioners SET active=0")
                             now = datetime.utcnow().isoformat(timespec="seconds")
                             added = updated = 0
-                            for household_name, email, phone, household_size, notes in parsed:
+                            for household_name, first_name, last_name, email, phone, household_size, notes in parsed:
                                 conditions, values = [], []
                                 if email:
                                     conditions.append("email=?")
@@ -6493,15 +6546,20 @@ def create_app(config=None):
                                                         " OR ".join(conditions) + " ORDER BY active DESC, id LIMIT 1",
                                                         values).fetchone()
                                 if existing:
-                                    conn.execute("""UPDATE anniversary_parishioners SET household_name=?, email=?,
+                                    conn.execute("""UPDATE anniversary_parishioners SET household_name=?,
+                                        first_name=COALESCE(NULLIF(?,''),first_name),
+                                        last_name=COALESCE(NULLIF(?,''),last_name), email=?,
                                         phone=?, household_size=?, notes=?, active=1 WHERE id=?""",
-                                                 (household_name, email, phone, household_size, notes, existing["id"]))
+                                                 (household_name, first_name, last_name, email, phone,
+                                                  household_size, notes, existing["id"]))
                                     updated += 1
                                 else:
                                     conn.execute("""INSERT INTO anniversary_parishioners
-                                        (household_name,email,phone,household_size,active,notes,created)
-                                        VALUES(?,?,?,?,1,?,?)""",
-                                                 (household_name, email, phone, household_size, notes, now))
+                                        (household_name,first_name,last_name,email,phone,
+                                         household_size,active,notes,created)
+                                        VALUES(?,?,?,?,?,?,1,?,?)""",
+                                                 (household_name, first_name, last_name, email, phone,
+                                                  household_size, notes, now))
                                     added += 1
                             conn.commit()
                             message = f"Parishioner list imported: {added} added, {updated} updated"
@@ -6539,6 +6597,9 @@ def create_app(config=None):
                                 source_system = cell(row, "source_system").casefold()
                                 source_id = cell(row, "source_volunteer_id", "source_record_id")[:80]
                                 full_name = cell(row, "full_name", "name")[:160]
+                                name_parts = full_name.rsplit(None, 1)
+                                first_name = name_parts[0][:80] if name_parts else ""
+                                last_name = name_parts[1][:80] if len(name_parts) == 2 else ""
                                 active = cell(row, "active").casefold() in ("1", "true", "yes", "active")
                                 email = cell(row, "email", "email_address").casefold()[:200]
                                 digits = re.sub(r"\D", "", cell(row, "phone", "phone_number", "telephone"))
@@ -6546,14 +6607,14 @@ def create_app(config=None):
                                 if source_system != "food_pantry" or not source_id or not full_name or not active:
                                     invalid += 1
                                     continue
-                                parsed.append((source_id, full_name, email, phone))
+                                parsed.append((source_id, full_name, first_name, last_name, email, phone))
                             if not parsed:
                                 flash("No active Food Pantry volunteers were found in that export.", "error")
                             else:
                                 conn.execute("BEGIN IMMEDIATE")
                                 now = datetime.utcnow().isoformat(timespec="seconds")
                                 added = linked = refreshed = ambiguous = 0
-                                for source_id, full_name, email, phone in parsed:
+                                for source_id, full_name, first_name, last_name, email, phone in parsed:
                                     source = conn.execute("""SELECT parishioner_id
                                         FROM anniversary_parishioner_sources
                                         WHERE source_system='food_pantry' AND source_record_id=?""",
@@ -6565,8 +6626,11 @@ def create_app(config=None):
                                                 AND source_record_id=?""",
                                                      (full_name, email, phone, now, source_id))
                                         conn.execute("""UPDATE anniversary_parishioners
-                                            SET household_size=MAX(household_size,2),active=1
-                                            WHERE id=?""", (source["parishioner_id"],))
+                                            SET household_size=MAX(household_size,2),active=1,
+                                                first_name=COALESCE(NULLIF(first_name,''),?),
+                                                last_name=COALESCE(NULLIF(last_name,''),?)
+                                            WHERE id=?""",
+                                                     (first_name, last_name, source["parishioner_id"]))
                                         refreshed += 1
                                         continue
                                     conditions, values = [], []
@@ -6585,14 +6649,17 @@ def create_app(config=None):
                                     if match_ids:
                                         parishioner_id = next(iter(match_ids))
                                         conn.execute("""UPDATE anniversary_parishioners
-                                            SET household_size=MAX(household_size,2),active=1
-                                            WHERE id=?""", (parishioner_id,))
+                                            SET household_size=MAX(household_size,2),active=1,
+                                                first_name=COALESCE(NULLIF(first_name,''),?),
+                                                last_name=COALESCE(NULLIF(last_name,''),?)
+                                            WHERE id=?""", (first_name, last_name, parishioner_id))
                                         linked += 1
                                     else:
                                         cursor = conn.execute("""INSERT INTO anniversary_parishioners
-                                            (household_name,email,phone,household_size,active,notes,created)
-                                            VALUES(?,?,?,2,1,?,?)""",
-                                                              (full_name, email, phone,
+                                            (household_name,first_name,last_name,email,phone,
+                                             household_size,active,notes,created)
+                                            VALUES(?,?,?,?,?,2,1,?,?)""",
+                                                              (full_name, first_name, last_name, email, phone,
                                                                "Food Pantry volunteer", now))
                                         parishioner_id = cursor.lastrowid
                                         added += 1
@@ -6622,15 +6689,18 @@ def create_app(config=None):
                 except ValueError:
                     household_size = 0
                 household_name = request.form.get("household_name", "").strip()[:160]
+                first_name = request.form.get("first_name", "").strip()[:80]
+                last_name = request.form.get("last_name", "").strip()[:80]
                 email = request.form.get("email", "").strip().lower()[:200]
                 digits = re.sub(r"\D", "", request.form.get("phone", ""))
                 phone = (digits[-10:] if len(digits) >= 10 else digits)[:20]
                 if not household_name or (not email and len(phone) < 7) or household_size < 1 or household_size > 50:
                     flash("Each active household needs a name, an email or phone, and 1 to 50 registered members.", "error")
                 else:
-                    conn.execute("""UPDATE anniversary_parishioners SET household_name=?, email=?, phone=?,
+                    conn.execute("""UPDATE anniversary_parishioners SET household_name=?,
+                        first_name=?,last_name=?,email=?,phone=?,
                         household_size=?, active=?, notes=? WHERE id=?""",
-                                 (household_name, email, phone, household_size,
+                                 (household_name, first_name, last_name, email, phone, household_size,
                                   1 if request.form.get("active") else 0,
                                   request.form.get("notes", "").strip()[:1000], parishioner_id))
                     conn.commit()
@@ -6784,7 +6854,8 @@ def create_app(config=None):
                 ,(SELECT COUNT(*) FROM anniversary_parishioner_sources s
                   WHERE s.parishioner_id=p.id AND s.source_system='food_pantry'
                   AND s.active=1) AS food_pantry_volunteer_count
-                FROM anniversary_parishioners p ORDER BY p.active DESC, p.household_name, p.id""").fetchall()
+                FROM anniversary_parishioners p ORDER BY p.active DESC,
+                COALESCE(NULLIF(p.last_name,''),p.household_name),p.first_name,p.id""").fetchall()
             ministries = conn.execute("""SELECT m.*,
                 (SELECT COUNT(*) FROM anniversary_ministry_ideas i
                  WHERE i.ministry_id=m.id AND i.status='pending') AS pending_count

@@ -371,7 +371,7 @@
     <input type="hidden" name="action" value="import_parishioners">
     <label for="parishioner-csv">CSV file</label>
     <input id="parishioner-csv" name="parishioner_csv" type="file" accept=".csv,text/csv" required>
-    <p class="small">Use columns: <code>household_name,email,phone,household_size,notes</code>. Each row needs a household name, an email or phone, and a household size from 1 to 50.</p>
+    <p class="small">Use columns: <code>household_name,first_name,last_name,email,phone,household_size,notes</code>. First and last name make lookup and sorting easier. Each row needs a household name (or first/last name), an email or phone, and a household size from 1 to 50.</p>
     <label><input name="replace" type="checkbox" value="1"> Deactivate households missing from this upload (use for a complete replacement list)</label>
     <p><button class="btn">Import parishioner list</button></p>
   </form>
@@ -395,6 +395,10 @@
     <input type="hidden" name="parishioner_id" value="{{ parishioner.id }}">
     <label for="household-{{ parishioner.id }}">Household name</label>
     <input id="household-{{ parishioner.id }}" name="household_name" type="text" maxlength="160" value="{{ parishioner.household_name }}" required>
+    <label for="parishioner-last-{{ parishioner.id }}">Last name</label>
+    <input id="parishioner-last-{{ parishioner.id }}" name="last_name" type="text" maxlength="80" value="{{ parishioner.last_name }}">
+    <label for="parishioner-first-{{ parishioner.id }}">First name</label>
+    <input id="parishioner-first-{{ parishioner.id }}" name="first_name" type="text" maxlength="80" value="{{ parishioner.first_name }}">
     <label for="household-email-{{ parishioner.id }}">Registered email</label>
     <input id="household-email-{{ parishioner.id }}" name="email" type="email" maxlength="200" value="{{ parishioner.email }}">
     <label for="household-phone-{{ parishioner.id }}">Registered phone</label>
@@ -465,11 +469,30 @@
       <td>{{ long_date(rsvp.event_date) }}{% if rsvp.event_title %}<br>{{ rsvp.event_title }}{% endif %}</td>
       <td>{{ rsvp.name }}</td>
       <td>{{ rsvp.contact }}</td>
-      <td>{{ rsvp.party_count }}</td>
-      <td>{{ rsvp.attendee_names|replace('\n', ', ') if rsvp.attendee_names else 'Legacy RSVP — names not collected' }}</td>
+      <td><label class="sr-only" for="rsvp-count-{{ rsvp.id }}">Attending count for {{ rsvp.name }}</label>
+        <input form="rsvp-edit-{{ rsvp.id }}" id="rsvp-count-{{ rsvp.id }}" name="party_count"
+               type="number" min="1" max="225" value="{{ rsvp.party_count }}" required></td>
+      <td><label class="sr-only" for="rsvp-names-{{ rsvp.id }}">Attendee names for {{ rsvp.name }}</label>
+        <textarea form="rsvp-edit-{{ rsvp.id }}" id="rsvp-names-{{ rsvp.id }}" name="attendee_names"
+                  rows="{{ [rsvp.party_count, 2]|max }}" required
+                  placeholder="One attendee per line">{{ rsvp.attendee_names }}</textarea>
+        {% if not rsvp.attendee_names %}<span class="small">Legacy RSVP — enter one name per attendee.</span>{% endif %}</td>
       <td>{{ rsvp.notes or '—' }}</td>
       <td>{{ rsvp.created[:10] }}</td>
-      <td><form method="post" onsubmit="return confirm('Delete this RSVP?');"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="delete_rsvp"><input type="hidden" name="rsvp_id" value="{{ rsvp.id }}"><button class="btn danger">Delete</button></form></td>
+      <td>
+        <form id="rsvp-edit-{{ rsvp.id }}" method="post">
+          <input type="hidden" name="csrf" value="{{ csrf() }}">
+          <input type="hidden" name="action" value="save_rsvp">
+          <input type="hidden" name="rsvp_id" value="{{ rsvp.id }}">
+          <button class="btn">Save names</button>
+        </form>
+        <form method="post" onsubmit="return confirm('Delete this RSVP?');">
+          <input type="hidden" name="csrf" value="{{ csrf() }}">
+          <input type="hidden" name="action" value="delete_rsvp">
+          <input type="hidden" name="rsvp_id" value="{{ rsvp.id }}">
+          <button class="btn danger">Delete</button>
+        </form>
+      </td>
     </tr>
   {% else %}
     <tr><td colspan="8">No RSVPs have been submitted yet.</td></tr>
