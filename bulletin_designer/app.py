@@ -871,10 +871,12 @@ def create_app(config=None):
                                ("mass-schedule", "This Week in Our Parish", "This Week in Our Parish: Lectors, Sacristans & Ministers")):
             conn.execute("UPDATE sections SET title=? WHERE slug=? AND title=?", (new, slug, old))
         for position, (slug, event_date) in enumerate((
-                ("anniversary-2027-01-12", "2027-01-12"),
+                ("anniversary-2027-01-12", "2027-01-13"),
                 ("anniversary-2027-05-21", "2027-05-21"))):
             conn.execute("""INSERT OR IGNORE INTO anniversary_events(slug,event_date,position)
                 VALUES(?,?,?)""", (slug, event_date, position))
+        conn.execute("""UPDATE anniversary_events SET event_date='2027-01-13'
+            WHERE slug='anniversary-2027-01-12' AND event_date='2027-01-12'""")
         concept_seed = (
             ("Concept 1", "Oval composition with a central banner and prominent gold 65.",
              "Logo concept with the parish church, fisherman statue, waves, gold anchor and cross, and a banner reading Anchored in Christ above 65 Years of Faith",
@@ -2447,6 +2449,24 @@ def create_app(config=None):
         flash("Family selection cleared. Search again using the correct information.", "ok")
         return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
 
+    @app.route("/65th-anniversary/rsvp/confirmation")
+    def anniversary_rsvp_confirmation():
+        rsvp_id = session.get("anniversary_confirmation_rsvp_id")
+        if not rsvp_id:
+            return redirect(url_for("anniversary_rsvp_page"))
+        rsvp = db().execute("""SELECT r.*, e.title AS event_title, e.event_date
+            FROM anniversary_rsvps r
+            JOIN anniversary_events e ON e.id=r.event_id
+            WHERE r.id=?""", (rsvp_id,)).fetchone()
+        if not rsvp:
+            session.pop("anniversary_confirmation_rsvp_id", None)
+            return redirect(url_for("anniversary_rsvp_page"))
+        first_name = rsvp["name"].split()[0] if rsvp["name"].split() else rsvp["name"]
+        return render_template("anniversary_rsvp_confirmation.html", rsvp=rsvp,
+                               first_name=first_name,
+                               attendee_names=rsvp["attendee_names"].splitlines(),
+                               bring_dish=rsvp["event_date"] == "2027-01-13")
+
     @app.route("/65th-anniversary/graphics")
     def anniversary_graphics():
         conn = db()
@@ -2859,6 +2879,7 @@ def create_app(config=None):
                         (rsvp_id,family_member_id,member_name) VALUES(?,?,?)""",
                                  (cursor.lastrowid, member["id"], member_name))
             conn.commit()
+            confirmed_rsvp_id = None if waitlisted else cursor.lastrowid
         except sqlite3.OperationalError:
             conn.rollback()
             app.logger.exception("Could not reserve anniversary RSVP capacity")
@@ -2866,12 +2887,13 @@ def create_app(config=None):
             return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
         if waitlisted:
             flash(f"The event does not have enough remaining places for your full party. You are on the waiting list and are not counted in the 225 confirmed attendees. If space becomes available, we will contact you at {contact}.", "ok")
-        else:
-            flash("Thank you. Your RSVP has been received.", "ok")
         if verified_household_id:
             verified = dict(session.get("anniversary_verified_families") or {})
             verified.pop(str(event_id), None)
             session["anniversary_verified_families"] = verified
+        if confirmed_rsvp_id:
+            session["anniversary_confirmation_rsvp_id"] = confirmed_rsvp_id
+            return redirect(url_for("anniversary_rsvp_confirmation"))
         return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
 
     @app.route("/")

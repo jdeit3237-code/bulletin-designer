@@ -77,7 +77,7 @@ def test_anniversary_page_is_public_with_seeded_events(app):
     page = client.get("/65th-anniversary")
     assert page.status_code == 200
     assert "Celebrating 65 Years" in page.text
-    assert "Tuesday, January 12, 2027" in page.text
+    assert "Wednesday, January 13, 2027" in page.text
     assert "Friday, May 21, 2027" in page.text
     assert page.text.count("RSVP for this event") == 2
     assert "History &amp; Photos" in page.text
@@ -130,7 +130,7 @@ def test_anniversary_rsvp_validates_and_is_visible_to_admin(app):
         "notes": "Please contact me by email.", "csrf": token,
     }, follow_redirects=True)
     assert "Your RSVP has been received" in saved.text
-    assert saved.request.path == "/65th-anniversary/rsvp"
+    assert saved.request.path == "/65th-anniversary/rsvp/confirmation"
 
     admin = setup_admin(app)
     review = admin.get("/admin/anniversary")
@@ -711,6 +711,30 @@ def test_anniversary_january_11_phase_accepts_guests_with_named_party(app):
         FROM anniversary_rsvps WHERE name='Morgan Visitor'""").fetchone()
     conn.close()
     assert saved == (2, "Morgan Visitor\nCasey Visitor", "guest")
+
+
+def test_anniversary_confirmed_rsvp_gets_personalized_confirmation_screen(app):
+    app.config["ANNIVERSARY_TODAY"] = "2027-01-11"
+    client = app.test_client()
+    confirmed = _public_rsvp(client, 1, "Joanne Deithorn", party_count=2,
+                             attendee_names="Joanne Deithorn\nGuest Person")
+    assert confirmed.request.path == "/65th-anniversary/rsvp/confirmation"
+    assert "Joanne, thank you for your RSVP!" in confirmed.text
+    assert "Remember to bring a side dish or dessert" in confirmed.text
+    assert "January 13, 2027" in confirmed.text
+    assert "2 attendees" in confirmed.text
+    assert "Joanne Deithorn" in confirmed.text
+    assert "Guest Person" in confirmed.text
+    assert "counted toward the 225-person capacity" in confirmed.text
+
+
+def test_anniversary_waitlist_does_not_show_confirmation_screen(app):
+    _insert_anniversary_rsvp(app, 225)
+    client = app.test_client()
+    waitlisted = _public_rsvp(client, 1, "Waiting Person")
+    assert waitlisted.request.path == "/65th-anniversary/rsvp"
+    assert "You are on the waiting list" in waitlisted.text
+    assert "thank you for your RSVP!" not in waitlisted.text
 
 
 def test_anniversary_capacity_accepts_225th_attendee_and_waitlists_overage(app):

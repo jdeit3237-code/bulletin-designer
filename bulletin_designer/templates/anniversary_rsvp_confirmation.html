@@ -1,0 +1,31 @@
+{% extends "anniversary_base.html" %}{% block title %}RSVP Confirmed{% endblock %}
+{% block content %}
+<div class="anniversary-page anniversary-subpage">
+  <section class="anniversary-confirmation" aria-labelledby="confirmation-title">
+    <div class="anniversary-confirmation-icon" aria-hidden="true">✓</div>
+    <p class="eyebrow">Your reservation is confirmed</p>
+    <h1 id="confirmation-title">{{ first_name }}, thank you for your RSVP!</h1>
+    {% if bring_dish %}
+    <p class="anniversary-confirmation-reminder">
+      Remember to bring a side dish or dessert with you on
+      <strong>January 13, 2027</strong>.
+    </p>
+    {% endif %}
+    <div class="anniversary-confirmation-details">
+      <h2>{{ rsvp.event_title or '65th Anniversary event' }}</h2>
+      <p><strong>Date:</strong> {{ long_date(rsvp.event_date) }}</p>
+      <p><strong>Reservation for:</strong> {{ rsvp.party_count }} attendee{{ '' if rsvp.party_count == 1 else 's' }}</p>
+      {% if attendee_names %}
+      <p><strong>Attending:</strong></p>
+      <ul>
+        {% for attendee_name in attendee_names %}
+        <li>{{ attendee_name }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+    <p class="anniversary-confirmation-status">Your RSVP has been received and counted toward the 225-person capacity.</p>
+    <p><a class="btn" href="{{ url_for('anniversary_rsvp_page') }}">Return to the RSVP page</a></p>
+  </section>
+</div>
+{% endblock %}
