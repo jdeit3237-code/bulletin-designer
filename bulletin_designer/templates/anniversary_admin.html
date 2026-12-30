@@ -1,43 +1,105 @@
-{% extends "base.html" %}{% block title %}Anniversary events and RSVPs{% endblock %}
+{% extends "anniversary_base.html" %}{% block title %}Anniversary administration{% endblock %}
 {% block content %}
-<h1>65th Anniversary events and RSVPs</h1>
-<p><a class="btn" href="{{ url_for('anniversary_rsvp_roster') }}">Open the RSVP roster</a>
-  <a class="btn secondary" href="{{ url_for('anniversary') }}">View the public anniversary page</a></p>
-
+<h1>65th Anniversary administration</h1>
+<p>Choose an area to manage anniversary members, volunteers, events, RSVPs, graphics, history stories and photos, and ministries.</p>
 {% if g.user.role == 'admin' %}
+<section class="anniversary-admin-visibility" aria-labelledby="anniversary-public-visibility">
+  <h2 id="anniversary-public-visibility">Public Anniversary visibility</h2>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <input type="hidden" name="action" value="rsvp_only_mode">
+    <label>
+      <input type="checkbox" name="enabled" value="1" {{ 'checked' if g.anniversary_rsvp_only }}>
+      Show RSVP only
+    </label>
+    <p class="small">When enabled, public visitors are redirected to RSVP and cannot open Home, Teams, Ministries, Graphics, Stories, or Photos. Administrators and editors retain access.</p>
+    <button class="btn">Save public visibility</button>
+  </form>
+</section>
+{% endif %}
+<nav class="anniversary-admin-nav" aria-label="Anniversary administration">
+  <a href="{{ url_for('anniversary_admin') }}" {{ 'aria-current=page' if admin_section == 'overview' }}>Overview</a>
+  {% if g.user.role == 'admin' %}
+  <a href="{{ url_for('anniversary_admin', section='users') }}" {{ 'aria-current=page' if admin_section == 'users' }}>Users &amp; Members</a>
+  {% endif %}
+  <a href="{{ url_for('anniversary_admin', section='events') }}" {{ 'aria-current=page' if admin_section == 'events' }}>Events &amp; RSVPs</a>
+  {% if g.user.role == 'admin' %}
+  <a href="{{ url_for('anniversary_admin', section='volunteers') }}" {{ 'aria-current=page' if admin_section == 'volunteers' }}>Volunteers</a>
+  <a href="{{ url_for('anniversary_admin', section='ministries') }}" {{ 'aria-current=page' if admin_section == 'ministries' }}>Ministries</a>
+  <a href="{{ url_for('anniversary_admin', section='graphics') }}" {{ 'aria-current=page' if admin_section == 'graphics' }}>Graphics</a>
+  <a href="{{ url_for('anniversary_history') }}">History Gathering</a>
+  {% endif %}
+</nav>
+
+{% if admin_section == 'overview' %}
+<div class="anniversary-admin-cards">
+  {% if g.user.role == 'admin' %}
+  <a href="{{ url_for('anniversary_admin', section='users') }}"><strong>Users &amp; Members</strong><span>Search imported members, manage access, and make volunteer assignments.</span></a>
+  {% endif %}
+  <a href="{{ url_for('anniversary_admin', section='events') }}"><strong>Events &amp; RSVPs</strong><span>{{ events|length }} event{{ '' if events|length == 1 else 's' }} and {{ rsvps|length }} submitted RSVP{{ '' if rsvps|length == 1 else 's' }}.</span></a>
+  {% if g.user.role == 'admin' %}
+  <a href="{{ url_for('anniversary_admin', section='volunteers') }}"><strong>Volunteers</strong><span>Manage teams, projects, rosters, and signup requests.</span></a>
+  <a href="{{ url_for('anniversary_admin', section='ministries') }}"><strong>Ministries</strong><span>Manage ministry categories and submitted ideas.</span></a>
+  <a href="{{ url_for('anniversary_admin', section='graphics') }}"><strong>Graphics</strong><span>Manage logo concepts, voting, and published results.</span></a>
+  <a href="{{ url_for('anniversary_history') }}"><strong>History Gathering</strong><span>Add or import stories and photographs, verify details, and publish them from the gathering pages.</span></a>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if g.user.role == 'admin' and admin_section in ('users', 'all') %}
 <h2>Anniversary user base</h2>
-<p>These accounts can vote and submit ministry ideas, but cannot access Bulletin editing. New requests remain inactive until approved.</p>
+<p>These accounts have Anniversary Page Access. Check the Anniversary sections each person may open and contribute to. Logo voting remains a separate permission. Bulletin users retain their Bulletin access level and use the same sign-in.</p>
 <div class="table-scroll">
 <table>
-  <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Status</th><th scope="col">Activity</th><th scope="col">Action</th></tr></thead>
+  <thead><tr><th scope="col">Name</th><th scope="col">Email</th><th scope="col">Bulletin level</th><th scope="col">Status</th><th scope="col">Sections</th><th scope="col">Activity</th><th scope="col">Action</th></tr></thead>
   <tbody>
   {% for user in anniversary_users %}
+    {% set selected_areas = (user.anniversary_areas or '').split(',') %}
     <tr>
       <td>{{ user.display_name }}</td>
       <td>{{ user.email or user.username }}</td>
+      <td>{{ user.role|rolename }}</td>
       <td>{{ 'Approved' if user.active else 'Awaiting approval / inactive' }}</td>
+      <td>
+        {% for area, label in anniversary_area_labels.items() %}
+          {% if area in selected_areas %}<span class="status-chip">{{ label }}</span>{% endif %}
+        {% endfor %}
+        {% if user.logo_vote %}<span class="status-chip">Logo Vote</span>{% endif %}
+        {% if not selected_areas[0] and not user.logo_vote %}None assigned{% endif %}
+      </td>
       <td>{{ user.vote_count }} ranking choice{{ '' if user.vote_count == 1 else 's' }}; {{ user.idea_count }} ministry idea{{ '' if user.idea_count == 1 else 's' }}</td>
       <td>
         <form method="post">
           <input type="hidden" name="csrf" value="{{ csrf() }}">
           <input type="hidden" name="user_id" value="{{ user.id }}">
-          {% if user.active %}
+          {% for area, label in anniversary_area_labels.items() %}
+          <label><input type="checkbox" name="anniversary_areas" value="{{ area }}" {{ 'checked' if area in selected_areas }}> {{ label }}</label>
+          {% endfor %}
+          <label><input type="checkbox" name="logo_vote" value="1" {{ 'checked' if user.logo_vote }}> Logo Vote</label>
+          <button class="btn secondary" name="action" value="save_anniversary_permissions">Save permissions</button>
+          {% if user.role != 'anniversary' %}
+          <button class="btn secondary" name="action" value="deactivate_anniversary_user">Remove Anniversary access</button>
+          {% elif user.active %}
           <button class="btn secondary" name="action" value="deactivate_anniversary_user">Deactivate</button>
           {% else %}
           <button class="btn" name="action" value="approve_anniversary_user">Approve</button>
           {% endif %}
+          {% if user.role == 'anniversary' %}
           <button class="btn danger" name="action" value="delete_anniversary_user"
             onclick="return confirm('Permanently delete this anniversary account?');">Delete</button>
+          {% endif %}
         </form>
       </td>
     </tr>
   {% else %}
-    <tr><td colspan="5">No Anniversary account requests yet.</td></tr>
+    <tr><td colspan="7">No Anniversary accounts or Bulletin users with Anniversary access yet.</td></tr>
   {% endfor %}
   </tbody>
 </table>
 </div>
+{% endif %}
 
+{% if g.user.role == 'admin' and admin_section in ('graphics', 'all') %}
 <h2>Logo concepts and private voting results</h2>
 <p>Active users can rank their top three concepts on the Graphics page. Only administrators can see these totals until an administrator publishes the result.</p>
 
@@ -50,8 +112,8 @@
     <input id="concept-image" name="concept_image" type="file" accept="image/jpeg,image/png,image/gif,image/webp" required>
     <label for="concept-title">Concept name</label>
     <input id="concept-title" name="title" type="text" maxlength="120" required>
-    <label for="concept-description">Short description (optional)</label>
-    <textarea id="concept-description" name="description" maxlength="1000" rows="3"></textarea>
+    <label for="concept-description">Long description (optional)</label>
+    <textarea id="concept-description" name="description" rows="6"></textarea>
     <label for="concept-alt">Alternative text</label>
     <textarea id="concept-alt" name="alt" maxlength="500" rows="3" required></textarea>
     <p class="small">Describe the important visual details for people who cannot see the image.</p>
@@ -67,8 +129,8 @@
     <img src="{{ anniversary_concept_url(concept) }}" alt="{{ concept.alt }}">
     <label for="concept-title-{{ concept.id }}">Concept name</label>
     <input id="concept-title-{{ concept.id }}" name="title" type="text" maxlength="120" value="{{ concept.title }}" required>
-    <label for="concept-description-{{ concept.id }}">Short description</label>
-    <textarea id="concept-description-{{ concept.id }}" name="description" maxlength="1000" rows="3">{{ concept.description }}</textarea>
+    <label for="concept-description-{{ concept.id }}">Long description</label>
+    <textarea id="concept-description-{{ concept.id }}" name="description" rows="6">{{ concept.description }}</textarea>
     <label for="concept-alt-{{ concept.id }}">Alternative text</label>
     <textarea id="concept-alt-{{ concept.id }}" name="alt" maxlength="500" rows="3" required>{{ concept.alt }}</textarea>
     <label for="concept-position-{{ concept.id }}">Display order</label>
@@ -101,7 +163,9 @@
   <label><input name="public" type="checkbox" value="1" {{ 'checked' if results_public }}> Publish the current top selection on the public Graphics page</label>
   <p><button class="btn">Save result visibility</button></p>
 </form>
+{% endif %}
 
+{% if g.user.role == 'admin' and admin_section in ('ministries', 'all') %}
 <h2>2027 ministry ideas and concepts</h2>
 <p>Ministries are public categories for the year-long celebration. Signed-in approved users can submit ideas, but only administrators can publish them.</p>
 <details class="admin-add-event">
@@ -180,7 +244,9 @@
   <p>No ministry ideas have been submitted.</p>
 {% endfor %}
 </div>
+{% endif %}
 
+{% if g.user.role == 'admin' and admin_section in ('volunteers', 'all') %}
 <h2>Teams, assigned members, and volunteer signups</h2>
 <p>Create responsibility groups, assign members directly, and review public volunteer requests. Names and contact details remain private on this administration page.</p>
 <details class="admin-add-event">
@@ -363,8 +429,10 @@
 {% endfor %}
 </div>
 
-<h2>Parishioner priority list</h2>
-<p>This private list verifies priority RSVPs by registered email, phone, or family member name. Active and inactive registered members may RSVP; moved, deceased, retired, and unknown members are excluded.</p>
+{% endif %}
+{% if g.user.role == 'admin' and admin_section in ('users', 'all') %}
+<h2>Active parishioner priority list</h2>
+<p>This private list verifies priority RSVPs by registered email or phone. It is never shown on public anniversary pages.</p>
 <details class="admin-add-event">
   <summary>Upload ParishSOFT member directory</summary>
   <form method="post" enctype="multipart/form-data">
@@ -372,22 +440,152 @@
     <input type="hidden" name="action" value="import_parishioners">
     <label for="parishioner-csv">CSV file</label>
     <input id="parishioner-csv" name="parishioner_csv" type="file" accept=".csv,text/csv" required>
-    <p class="small">Upload the ParishSOFT Member List CSV with Member DUID and Family DUID columns. Registered members with Active or Inactive member status are eligible. Moved, Deceased, Retired, Unknown, and unregistered members remain stored for audit but cannot be selected. This import updates only the family directory and never changes existing RSVPs or waitlist entries.</p>
-    <label><input name="replace" type="checkbox" value="1" checked> Mark directory records missing from this complete export as unavailable</label>
-    <p><button class="btn">Import member directory</button></p>
+    <p class="small">Upload either report: the <strong>Member List</strong> groups individual people by <code>Family DUID</code>; the <strong>Family List</strong> safely enriches those households by the same ID and adds inactive family-only records without mixing names. Upload the Member List first, then the Family List. The simpler <code>household_name,email,phone,household_size,notes</code> format remains supported.</p>
+    <label><input name="replace" type="checkbox" value="1"> Deactivate households missing from this upload (use for a complete replacement list)</label>
+    <p><button class="btn">Import parishioner list</button></p>
   </form>
 </details>
+
+<section id="ministry-member-directory" class="anniversary-admin-focus">
+<h3>Assign members to ministries</h3>
+<p>Search the imported member list by name, family, email, or phone. Assign ministries here; any ministry member gives their entire active registered household first-phase RSVP access.</p>
+<p><strong>{{ ministry_member_count }} ministry member{{ '' if ministry_member_count == 1 else 's' }}</strong>
+  representing <strong>{{ priority_household_count }} priority household{{ '' if priority_household_count == 1 else 's' }}</strong>.
+  All {{ member_count }} imported members default to <strong>No access</strong>; {{ member_access_count }} currently have Anniversary User access.</p>
+<p><a class="btn secondary" href="{{ url_for('anniversary_ministry_priority_export') }}">Download ministry priority list (CSV)</a></p>
+<form method="get" action="{{ url_for('anniversary_admin', section='users', _anchor='ministry-member-directory') }}" class="anniversary-member-search">
+  <label for="member-search">Find a member</label>
+  <input id="member-search" name="member_search" type="search" maxlength="100" value="{{ member_search }}"
+    placeholder="Name, family, email, or phone">
+  <label for="member-ministry-filter">Ministry</label>
+  <select id="member-ministry-filter" name="ministry_id">
+    <option value="">All ministries</option>
+    {% for ministry in ministries if ministry.active %}
+    <option value="{{ ministry.id }}" {{ 'selected' if member_ministry_filter == ministry.id }}>{{ ministry.name }}</option>
+    {% endfor %}
+  </select>
+  <label><input name="priority_only" type="checkbox" value="1" {{ 'checked' if priority_only }}> Priority households only</label>
+  <button class="btn">Search members</button>
+</form>
+{% if member_search or member_ministry_filter or priority_only %}
+<div class="table-scroll">
+<table>
+  <caption class="small">{{ member_results|length }} matching member{{ '' if member_results|length == 1 else 's' }} (first 100 shown)</caption>
+  <thead><tr><th scope="col">Member</th><th scope="col">Family/status</th><th scope="col">Contact</th><th scope="col">Ministry &amp; priority</th><th scope="col">Access level</th><th scope="col">Volunteer assignments</th></tr></thead>
+  <tbody>
+  {% for member in member_results %}
+    <tr>
+      <td>{{ member.first_name }} {{ member.last_name }}{% if member.member_type %}<br><span class="small">{{ member.member_type }}</span>{% endif %}</td>
+      <td>{{ member.household_name }}<br><span class="small">{{ 'Active' if member.active else 'Inactive' }}; {{ 'registered' if member.registered else 'not registered' }}</span></td>
+      <td>{{ member.email or 'No member email' }}{% if member.mobile_phone or member.home_phone %}<br><span class="small">{{ member.mobile_phone or member.home_phone }}</span>{% endif %}</td>
+      <td>
+        {% if member.ministry_assignments %}<p class="small"><strong>Ministries:</strong> {{ member.ministry_assignments }}</p>{% endif %}
+        <p><strong>{{ 'Priority household' if member.ministry_priority else 'Not assigned to a ministry' }}</strong></p>
+        {% if ministries %}
+        <form method="post" class="anniversary-member-assignment">
+          <input type="hidden" name="csrf" value="{{ csrf() }}">
+          <input type="hidden" name="action" value="assign_member_ministry">
+          <input type="hidden" name="member_id" value="{{ member.id }}">
+          <input type="hidden" name="member_search" value="{{ member_search }}">
+          <input type="hidden" name="member_ministry_filter" value="{{ member_ministry_filter or '' }}">
+          {% if priority_only %}<input type="hidden" name="priority_only" value="1">{% endif %}
+          <label class="sr-only" for="member-ministry-{{ member.id }}">Add ministry</label>
+          <select id="member-ministry-{{ member.id }}" name="ministry_id" required>
+            <option value="">Choose ministry</option>
+            {% for ministry in ministries if ministry.active %}<option value="{{ ministry.id }}">{{ ministry.name }}</option>{% endfor %}
+          </select>
+          <button class="btn">Add ministry</button>
+        </form>
+        {% if member.ministry_assignments %}
+        <form method="post" class="anniversary-member-assignment">
+          <input type="hidden" name="csrf" value="{{ csrf() }}">
+          <input type="hidden" name="action" value="remove_member_ministry">
+          <input type="hidden" name="member_id" value="{{ member.id }}">
+          <input type="hidden" name="member_search" value="{{ member_search }}">
+          <input type="hidden" name="member_ministry_filter" value="{{ member_ministry_filter or '' }}">
+          {% if priority_only %}<input type="hidden" name="priority_only" value="1">{% endif %}
+          <label class="sr-only" for="remove-member-ministry-{{ member.id }}">Remove ministry</label>
+          <select id="remove-member-ministry-{{ member.id }}" name="ministry_id" required>
+            <option value="">Remove ministry</option>
+            {% for ministry in ministries if ministry.name in member.ministry_assignments.split(', ') %}
+            <option value="{{ ministry.id }}">{{ ministry.name }}</option>
+            {% endfor %}
+          </select>
+          <button class="btn danger">Remove</button>
+        </form>
+        {% endif %}
+        {% endif %}
+      </td>
+      <td>
+        <form method="post">
+          <input type="hidden" name="csrf" value="{{ csrf() }}">
+          <input type="hidden" name="action" value="set_member_access">
+          <input type="hidden" name="member_id" value="{{ member.id }}">
+          <input type="hidden" name="member_search" value="{{ member_search }}">
+          <label class="sr-only" for="account-email-{{ member.id }}">Account email</label>
+          <input id="account-email-{{ member.id }}" name="account_email" type="email" maxlength="200"
+            value="{{ member.email }}" placeholder="Email required for access">
+          <label class="sr-only" for="member-access-{{ member.id }}">Access level</label>
+          <select id="member-access-{{ member.id }}" name="access_level">
+            <option value="none" {{ 'selected' if member.access_level != 'anniversary' }}>No access</option>
+            <option value="anniversary" {{ 'selected' if member.access_level == 'anniversary' }}>Anniversary User</option>
+          </select>
+          <button class="btn">Save access</button>
+          {% if member.access_level == 'anniversary' %}
+          <span class="small">{{ 'Active account' if member.user_active else 'Inactive account' }}{% if member.user_must_reset %}; registration pending{% endif %}</span>
+          {% endif %}
+        </form>
+      </td>
+      <td>
+        {% if member.team_assignments %}<p class="small"><strong>Ministry/team:</strong> {{ member.team_assignments }}</p>{% endif %}
+        {% if member.event_assignments %}<p class="small"><strong>Event:</strong> {{ member.event_assignments }}</p>{% endif %}
+        {% if member.active %}
+          {% if teams %}
+          <form method="post" class="anniversary-member-assignment">
+            <input type="hidden" name="csrf" value="{{ csrf() }}">
+            <input type="hidden" name="action" value="assign_family_member_team">
+            <input type="hidden" name="member_id" value="{{ member.id }}">
+            <input type="hidden" name="member_search" value="{{ member_search }}">
+            <label class="sr-only" for="member-team-assignment-{{ member.id }}">Ministry or volunteer team</label>
+            <select id="member-team-assignment-{{ member.id }}" name="team_id" required>
+              <option value="">Choose ministry/team</option>
+              {% for team in teams %}<option value="{{ team.id }}">{{ team.name }}</option>{% endfor %}
+            </select>
+            <button class="btn">Add to team</button>
+          </form>
+          {% endif %}
+          {% if volunteer_slots %}
+          <form method="post" class="anniversary-member-assignment">
+            <input type="hidden" name="csrf" value="{{ csrf() }}">
+            <input type="hidden" name="action" value="assign_family_member_slot">
+            <input type="hidden" name="member_id" value="{{ member.id }}">
+            <input type="hidden" name="member_search" value="{{ member_search }}">
+            <label class="sr-only" for="member-event-assignment-{{ member.id }}">Volunteer event</label>
+            <select id="member-event-assignment-{{ member.id }}" name="slot_id" required>
+              <option value="">Choose event/project</option>
+              {% for slot in volunteer_slots %}<option value="{{ slot.id }}">{{ slot.shift_date }}: {{ slot.title }}</option>{% endfor %}
+            </select>
+            <button class="btn">Add to event</button>
+          </form>
+          {% endif %}
+          {% if not teams and not volunteer_slots %}<span class="small">Create a ministry/team or volunteer event first.</span>{% endif %}
+        {% else %}
+          <span class="small">Volunteer assignment is available for active members.</span>
+        {% endif %}
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6">No imported members matched those filters.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+</section>
+
 <details class="admin-add-event">
-  <summary>Import active Food Pantry volunteers</summary>
-  <form method="post" enctype="multipart/form-data">
-    <input type="hidden" name="csrf" value="{{ csrf() }}">
-    <input type="hidden" name="action" value="import_food_pantry_volunteers">
-    <label for="volunteer-csv">Active volunteer CSV</label>
-    <input id="volunteer-csv" name="volunteer_csv" type="file" accept=".csv,text/csv" required>
-    <p class="small">Download the active-volunteer CSV from the Food Pantry volunteer dashboard, then upload it here. Each volunteer may RSVP for 1 person or for 2 people when bringing a spouse. Existing parish households are matched by email or phone and keep the larger family allowance. A volunteer without dashboard contact information can use their exact dashboard name and provide a contact method on the RSVP.</p>
-    <p><button class="btn">Import Food Pantry volunteers</button></p>
-  </form>
-</details>
+<summary>Edit household contact records</summary>
+<p class="small">Open this section only when you need to change a household name, contact information, size, notes, or active status.</p>
 <div class="anniversary-parishioner-admin">
 {% for parishioner in parishioners %}
   <form method="post">
@@ -406,6 +604,7 @@
     <input id="household-phone-{{ parishioner.id }}" name="phone" type="tel" maxlength="30" value="{{ parishioner.phone }}">
     <label for="household-size-{{ parishioner.id }}">Registered family members</label>
     <input id="household-size-{{ parishioner.id }}" name="household_size" type="number" min="1" max="50" value="{{ parishioner.household_size }}" required>
+    <p class="small">Imported status: {{ parishioner.family_group or 'Not specified' }}; {{ 'registered' if parishioner.registered else 'not registered' }}.</p>
     <label for="household-notes-{{ parishioner.id }}">Private notes</label>
     <textarea id="household-notes-{{ parishioner.id }}" name="notes" maxlength="1000" rows="2">{{ parishioner.notes }}</textarea>
     <label><input name="active" type="checkbox" value="1" {{ 'checked' if parishioner.active }}> Active parish household</label>
@@ -419,8 +618,10 @@
   <p>No parishioner households have been imported.</p>
 {% endfor %}
 </div>
+</details>
 {% endif %}
 
+{% if admin_section in ('events', 'all') %}
 <h2>Events</h2>
 <p>Leave the title or details blank to use the neutral public placeholders. Unpublish an event to hide it without deleting its RSVPs. Registration opens automatically for registered parishioners on December 28, 2026; non-registered parishioners on January 4, 2027; and guests and visitors on January 11, 2027. Each event closes at exactly 225 attendees.</p>
 {% for event in events %}
@@ -429,13 +630,31 @@
   <input type="hidden" name="action" value="save_event">
   <input type="hidden" name="event_id" value="{{ event.id }}">
   <fieldset>
-    <legend>{{ long_date(event.event_date) }}: {{ event.response_count }} confirmed response{{ '' if event.response_count == 1 else 's' }}, {{ event.attendee_count }} of 225 attending; {{ event.waitlist_count }} waiting-list part{{ 'y' if event.waitlist_count == 1 else 'ies' }}</legend>
+    <legend>{{ long_date(event.event_date) }}: {{ event.response_count }} confirmed response{{ '' if event.response_count == 1 else 's' }}, {{ event.attendee_count }} attending{% if event.pending_count %}; {{ event.pending_count }} pending verification{% endif %}</legend>
     <label for="date-{{ event.id }}">Date</label>
     <input id="date-{{ event.id }}" name="event_date" type="date" value="{{ event.event_date }}" required>
     <label for="title-{{ event.id }}">Event title (optional)</label>
     <input id="title-{{ event.id }}" name="title" type="text" maxlength="160" value="{{ event.title }}">
     <label for="summary-{{ event.id }}">Details (optional)</label>
     <textarea id="summary-{{ event.id }}" name="summary" maxlength="2000" rows="4">{{ event.summary }}</textarea>
+    <label for="phase-{{ event.id }}">RSVP access phase</label>
+    <select id="phase-{{ event.id }}" name="rsvp_phase">
+      <option value="ministry" {{ 'selected' if event.rsvp_phase == 'ministry' }}>1. Ministry families</option>
+      <option value="registered" {{ 'selected' if event.rsvp_phase == 'registered' }}>2. Active registered parish families</option>
+      <option value="registered_all" {{ 'selected' if event.rsvp_phase == 'registered_all' }}>All registered parish households (active or inactive)</option>
+      <option value="public" {{ 'selected' if event.rsvp_phase == 'public' }}>3. Everyone else</option>
+      {% if event.rsvp_phase == 'registered_guests' %}<option value="registered_guests" selected>Legacy: registered families plus guests</option>{% endif %}
+    </select>
+    <p class="small">Current effective phase: <strong>{{ event.effective_rsvp_phase|replace('_', ' ')|title }}</strong>.</p>
+    <label for="start-date-{{ event.id }}">Registration opens</label>
+    <input id="start-date-{{ event.id }}" name="rsvp_start_date" type="date" value="{{ event.rsvp_start_date }}">
+    <p class="small">Before this date, registration remains closed. Leave the three phased dates below blank to keep the selected access phase after opening.</p>
+    <label for="ministry-date-{{ event.id }}">1. Ministry families open</label>
+    <input id="ministry-date-{{ event.id }}" name="ministry_rsvp_date" type="date" value="{{ event.ministry_rsvp_date }}">
+    <label for="registered-date-{{ event.id }}">2. Registered parish families open</label>
+    <input id="registered-date-{{ event.id }}" name="registered_rsvp_date" type="date" value="{{ event.registered_rsvp_date }}">
+    <label for="public-date-{{ event.id }}">3. Everyone else opens</label>
+    <input id="public-date-{{ event.id }}" name="public_rsvp_date" type="date" value="{{ event.public_rsvp_date }}">
     <label><input name="rsvp_open" type="checkbox" value="1" {{ 'checked' if event.rsvp_open }}> Accept RSVPs</label>
     <label><input name="published" type="checkbox" value="1" {{ 'checked' if event.published }}> Show on public page</label>
     <p><button class="btn">Save event</button></p>
@@ -454,6 +673,22 @@
     <input id="new-title" name="title" type="text" maxlength="160">
     <label for="new-summary">Details (optional)</label>
     <textarea id="new-summary" name="summary" maxlength="2000" rows="4"></textarea>
+    <label for="new-phase">RSVP access phase</label>
+    <select id="new-phase" name="rsvp_phase">
+      <option value="ministry">1. Ministry families</option>
+      <option value="registered">2. Active registered parish families</option>
+      <option value="registered_all">All registered parish households (active or inactive)</option>
+      <option value="public" selected>3. Everyone else</option>
+    </select>
+    <label for="new-start-date">Registration opens</label>
+    <input id="new-start-date" name="rsvp_start_date" type="date">
+    <p class="small">Enter all three phased dates only when access should broaden automatically over time.</p>
+    <label for="new-ministry-date">1. Ministry families open</label>
+    <input id="new-ministry-date" name="ministry_rsvp_date" type="date">
+    <label for="new-registered-date">2. Registered parish families open</label>
+    <input id="new-registered-date" name="registered_rsvp_date" type="date">
+    <label for="new-public-date">3. Everyone else opens</label>
+    <input id="new-public-date" name="public_rsvp_date" type="date">
     <label><input name="rsvp_open" type="checkbox" value="1" checked> Accept RSVPs</label>
     <label><input name="published" type="checkbox" value="1" checked> Show on public page</label>
     <p><button class="btn">Add event</button></p>
@@ -463,42 +698,27 @@
 <h2>Submitted RSVPs</h2>
 <table>
   <caption class="small">{{ rsvps|length }} RSVP response{{ '' if rsvps|length == 1 else 's' }}</caption>
-  <thead><tr><th scope="col">Event</th><th scope="col">Registrant</th><th scope="col">Contact</th><th scope="col">Attending</th><th scope="col">Attendee names</th><th scope="col">Notes</th><th scope="col">Received</th><th scope="col">Action</th></tr></thead>
+  <thead><tr><th scope="col">Status</th><th scope="col">Event</th><th scope="col">Name</th><th scope="col">Contact</th><th scope="col">Attending</th><th scope="col">Notes</th><th scope="col">Received</th><th scope="col">Action</th></tr></thead>
   <tbody>
   {% for rsvp in rsvps %}
     <tr>
+      <td><strong>{{ rsvp.status|title }}</strong></td>
       <td>{{ long_date(rsvp.event_date) }}{% if rsvp.event_title %}<br>{{ rsvp.event_title }}{% endif %}</td>
-      <td><label class="sr-only" for="rsvp-name-{{ rsvp.id }}">Registrant name</label>
-        <input form="rsvp-edit-{{ rsvp.id }}" id="rsvp-name-{{ rsvp.id }}" name="name"
-               type="text" maxlength="120" value="{{ rsvp.name }}" required></td>
-      <td><label class="sr-only" for="rsvp-contact-{{ rsvp.id }}">Registrant contact</label>
-        <input form="rsvp-edit-{{ rsvp.id }}" id="rsvp-contact-{{ rsvp.id }}" name="contact"
-               type="text" maxlength="240" value="{{ rsvp.contact }}" required></td>
-      <td><label class="sr-only" for="rsvp-count-{{ rsvp.id }}">Attending count for {{ rsvp.name }}</label>
-        <input form="rsvp-edit-{{ rsvp.id }}" id="rsvp-count-{{ rsvp.id }}" name="party_count"
-               type="number" min="1" max="225" value="{{ rsvp.party_count }}" required></td>
-      <td><label class="sr-only" for="rsvp-names-{{ rsvp.id }}">Attendee names for {{ rsvp.name }}</label>
-        <textarea form="rsvp-edit-{{ rsvp.id }}" id="rsvp-names-{{ rsvp.id }}" name="attendee_names"
-                  rows="{{ [rsvp.party_count, 2]|max }}" required
-                  placeholder="One attendee per line">{{ rsvp.attendee_names }}</textarea>
-        {% if not rsvp.attendee_names %}<span class="small">Legacy RSVP — enter one name per attendee.</span>{% endif %}</td>
-      <td><label class="sr-only" for="rsvp-notes-{{ rsvp.id }}">RSVP notes</label>
-        <textarea form="rsvp-edit-{{ rsvp.id }}" id="rsvp-notes-{{ rsvp.id }}" name="notes"
-                  maxlength="2000" rows="2">{{ rsvp.notes }}</textarea></td>
+      <td>{{ rsvp.name }}
+        {% if rsvp.verification_household %}<br><span class="small"><strong>Household:</strong> {{ rsvp.verification_household }}</span>{% endif %}
+        {% if rsvp.verification_attendees %}<br><span class="small"><strong>Submitted attendees:</strong> {{ rsvp.verification_attendees }}</span>{% endif %}
+        {% if rsvp.family_attendees %}<br><span class="small"><strong>Attending:</strong> {{ rsvp.family_attendees }}</span>{% endif %}
+      </td>
+      <td>{{ rsvp.contact }}</td>
+      <td>{{ rsvp.party_count }}</td>
+      <td>{{ rsvp.notes or '—' }}</td>
       <td>{{ rsvp.created[:10] }}</td>
       <td>
-        <form id="rsvp-edit-{{ rsvp.id }}" method="post">
-          <input type="hidden" name="csrf" value="{{ csrf() }}">
-          <input type="hidden" name="action" value="save_rsvp">
-          <input type="hidden" name="rsvp_id" value="{{ rsvp.id }}">
-          <button class="btn">Save RSVP</button>
-        </form>
-        <form method="post" onsubmit="return confirm('Delete this RSVP?');">
-          <input type="hidden" name="csrf" value="{{ csrf() }}">
-          <input type="hidden" name="action" value="delete_rsvp">
-          <input type="hidden" name="rsvp_id" value="{{ rsvp.id }}">
-          <button class="btn danger">Delete</button>
-        </form>
+        {% if rsvp.status == 'pending' %}
+        <form method="post"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="approve_pending_rsvp"><input type="hidden" name="rsvp_id" value="{{ rsvp.id }}"><button class="btn">Approve</button></form>
+        <form method="post" onsubmit="return confirm('Reject this registration request?');"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="reject_pending_rsvp"><input type="hidden" name="rsvp_id" value="{{ rsvp.id }}"><button class="btn danger">Reject</button></form>
+        {% endif %}
+        <form method="post" onsubmit="return confirm('Delete this RSVP?');"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="delete_rsvp"><input type="hidden" name="rsvp_id" value="{{ rsvp.id }}"><button class="btn danger">Delete</button></form>
       </td>
     </tr>
   {% else %}
@@ -506,28 +726,5 @@
   {% endfor %}
   </tbody>
 </table>
-
-<h2>Waiting list</h2>
-<p>Entries are shown in first-come order. Waiting-list attendees are not included in the confirmed 225-person tally.</p>
-<table>
-  <caption class="small">{{ waitlist|length }} waiting-list part{{ 'y' if waitlist|length == 1 else 'ies' }}</caption>
-  <thead><tr><th scope="col">Event</th><th scope="col">Position</th><th scope="col">Registrant</th><th scope="col">Contact</th><th scope="col">Party size</th><th scope="col">Attendee names</th><th scope="col">Notes</th><th scope="col">Received</th><th scope="col">Action</th></tr></thead>
-  <tbody>
-  {% for entry in waitlist %}
-    <tr>
-      <td>{{ long_date(entry.event_date) }}{% if entry.event_title %}<br>{{ entry.event_title }}{% endif %}</td>
-      <td>{{ entry.queue_position }}</td>
-      <td>{{ entry.name }}</td>
-      <td>{{ entry.contact }}</td>
-      <td>{{ entry.party_count }}</td>
-      <td>{{ entry.attendee_names|replace('\n', ', ') if entry.attendee_names else '—' }}</td>
-      <td>{{ entry.notes or '—' }}</td>
-      <td>{{ entry.created[:10] }}</td>
-      <td><form method="post" onsubmit="return confirm('Delete this waiting-list entry?');"><input type="hidden" name="csrf" value="{{ csrf() }}"><input type="hidden" name="action" value="delete_waitlist"><input type="hidden" name="waitlist_id" value="{{ entry.id }}"><button class="btn danger">Delete</button></form></td>
-    </tr>
-  {% else %}
-    <tr><td colspan="9">No one is on the waiting list.</td></tr>
-  {% endfor %}
-  </tbody>
-</table>
+{% endif %}
 {% endblock %}

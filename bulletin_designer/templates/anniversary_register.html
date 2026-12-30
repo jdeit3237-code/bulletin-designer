@@ -3,25 +3,21 @@
 <div class="anniversary-page anniversary-subpage">
   <header class="anniversary-page-title">
     <p class="eyebrow">Anniversary participation</p>
-    <h1>Request an Anniversary Account</h1>
-    <p>Approved accounts can rank logo concepts and submit ministry ideas without receiving access to Bulletin editing.</p>
+    <h1>Request Anniversary Access</h1>
+    <p>Submit your name and email address for administrator review.</p>
   </header>
   <section class="anniversary-vote anniversary-account-form" aria-labelledby="account-heading">
-    <h2 id="account-heading">Create your account request</h2>
-    <p>An administrator will review and approve your request before you can sign in.</p>
+    <h2 id="account-heading">Request access</h2>
+    <p>If your request is approved, you will receive an email with a link to create your password.</p>
     <form method="post">
       <input type="hidden" name="csrf" value="{{ csrf() }}">
       <label for="anniversary-name">Name</label>
       <input id="anniversary-name" name="display_name" type="text" maxlength="160" autocomplete="name" required>
       <label for="anniversary-email">Email address</label>
       <input id="anniversary-email" name="email" type="email" maxlength="200" autocomplete="email" required>
-      <label for="anniversary-password">Password</label>
-      <input id="anniversary-password" name="password" type="password" minlength="10" autocomplete="new-password" required>
-      <label for="anniversary-again">Type the password again</label>
-      <input id="anniversary-again" name="again" type="password" minlength="10" autocomplete="new-password" required>
-      <p><button class="btn anniversary-jump">Request account</button></p>
+      <p><button class="btn anniversary-jump">Request access</button></p>
     </form>
-    <p>Already approved? <a href="{{ url_for('login') }}">Sign in</a>.</p>
+    <p>Already received an invitation? <a href="{{ url_for('login') }}">Sign in</a>.</p>
   </section>
 </div>
 {% endblock %}

@@ -1,0 +1,54 @@
+{% extends "anniversary_base.html" %}{% block title %}RSVP Contact Assistance{% endblock %}
+{% block content %}
+<div class="anniversary-page anniversary-subpage">
+  <header class="anniversary-page-title">
+    <p class="eyebrow">RSVP contact assistance</p>
+    <h1>No email or phone on file</h1>
+    <p>Use this form if your parish household does not have an email address or phone number in the parish records.</p>
+  </header>
+
+  <section class="rsvp-assistance-card" aria-labelledby="assistance-event-title">
+    <div class="rsvp-assistance-event">
+      <p>{{ long_date(event.event_date) }}</p>
+      <h2 id="assistance-event-title">{{ event.title or '65th Anniversary event' }}</h2>
+      <p>{{ event.summary or 'Additional details will be shared as plans are confirmed.' }}</p>
+    </div>
+    <form method="post" class="anniversary-rsvp-form"
+      action="{{ url_for('anniversary_rsvp_assistance', event_id=event.id) }}">
+      <input type="hidden" name="csrf" value="{{ csrf() }}">
+      <p>Submit your family information for parish verification. This request will not be counted as confirmed until an administrator reviews it.</p>
+      <div class="rsvp-name-fields">
+        <div>
+          <label for="assistance-first-name">Your first name</label>
+          <input id="assistance-first-name" name="first_name" type="text" maxlength="80"
+            autocomplete="given-name" value="{{ form.get('first_name', '') }}" required>
+        </div>
+        <div>
+          <label for="assistance-last-name">Your last name</label>
+          <input id="assistance-last-name" name="last_name" type="text" maxlength="80"
+            autocomplete="family-name" value="{{ form.get('last_name', '') }}" required>
+        </div>
+      </div>
+      <label for="assistance-attendees">Family members attending</label>
+      <textarea id="assistance-attendees" name="attendee_names" maxlength="2000" rows="4"
+        placeholder="List each person who plans to attend" required>{{ form.get('attendee_names', '') }}</textarea>
+      <label for="assistance-count">Number attending</label>
+      <input id="assistance-count" name="party_count" type="number" min="1" max="50"
+        value="{{ form.get('party_count', '1') }}" required>
+      <label for="assistance-email">Current email address</label>
+      <input id="assistance-email" name="email" type="email" maxlength="200"
+        autocomplete="email" value="{{ form.get('email', '') }}">
+      <label for="assistance-phone">Current phone number</label>
+      <input id="assistance-phone" name="phone" type="tel" maxlength="30"
+        autocomplete="tel" value="{{ form.get('phone', '') }}">
+      <p class="small">Enter at least one current email address or phone number so the parish can verify your request.</p>
+      <label for="assistance-notes">Notes (optional)</label>
+      <textarea id="assistance-notes" name="notes" maxlength="2000" rows="3">{{ form.get('notes', '') }}</textarea>
+      <div class="rsvp-action-row">
+        <button class="btn">Submit for parish verification</button>
+        <a class="btn secondary" href="{{ url_for('anniversary') if g.anniversary_rsvp_only and not (g.user and g.user.role in ('admin', 'editor')) else url_for('anniversary_rsvp_page') }}#event-{{ event.id }}">Back to RSVP</a>
+      </div>
+    </form>
+  </section>
+</div>
+{% endblock %}

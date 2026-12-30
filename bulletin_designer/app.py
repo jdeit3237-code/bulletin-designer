@@ -14,6 +14,7 @@ import sqlite3
 import shutil
 import smtplib
 import subprocess
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -22,10 +23,12 @@ import uuid
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from functools import wraps
-from zoneinfo import ZoneInfo
+from urllib.error import HTTPError
 
+import click
 from flask import (Flask, abort, flash, g, jsonify, make_response, redirect, render_template, request,
                    send_file, send_from_directory, session, url_for)
+from werkzeug.datastructures import FileStorage
 from werkzeug.security import check_password_hash
 from werkzeug.security import generate_password_hash as _gen
 
@@ -62,13 +65,59 @@ ROLE_HELP = {
     "anniversary": "Approved anniversary participant: can vote and submit ministry ideas, with no Bulletin access.",
 }
 PUBLIC_PAGES = {"anniversary", "anniversary_rsvp_page", "anniversary_rsvp",
-                "anniversary_graphics", "anniversary_history", "anniversary_vote",
+"anniversary_rsvp_assistance",
+                "anniversary_graphics", "anniversary_history", "anniversary_history_stories",
+                "anniversary_history_stories_import_page",
+                "anniversary_history_photos", "anniversary_history_photos_import_page",
+                "anniversary_history_photo",
+                "anniversary_history_photo_upload", "anniversary_history_photo_save",
+                "anniversary_history_photo_delete", "anniversary_history_photo_favorite",
+                "anniversary_history_sections", "anniversary_history_story_add",
+                "anniversary_history_story_import", "anniversary_history_story_save",
+                "anniversary_history_story_delete", "anniversary_history_story_document",
+                "anniversary_history_story_thumbnail",
+                "anniversary_vote",
                 "anniversary_concept_image", "anniversary_teams", "anniversary_volunteer",
                 "anniversary_shift_signup", "anniversary_ministries", "anniversary_ministry_idea",
-                "anniversary_register"}
+                "anniversary_register", "anniversary_family_lookup"}
 WEBMASTER_PAGES = {"dashboard", "download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
 CHOIR_PAGES = {"choir_find", "choir_find_download", "choir_download", "password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
 ANNIVERSARY_USER_PAGES = {"password", "logout", "static", "login", "forgot", "reset_with_token", "register"} | PUBLIC_PAGES
+ANNIVERSARY_AREAS = {
+    "graphics": "Graphics",
+    "stories": "Stories",
+    "photos": "Photos",
+    "volunteers": "Teams & Volunteers",
+    "ministries": "Ministries",
+}
+ANNIVERSARY_ENDPOINT_AREAS = {
+    "anniversary_graphics": "graphics",
+    "anniversary_vote": "graphics",
+    "anniversary_history_stories": "stories",
+    "anniversary_history_stories_import_page": "stories",
+    "anniversary_history_story_add": "stories",
+    "anniversary_history_story_import": "stories",
+    "anniversary_history_story_save": "stories",
+    "anniversary_history_story_delete": "stories",
+    "anniversary_history_story_document": "stories",
+    "anniversary_history_story_thumbnail": "stories",
+    "anniversary_history_photos": "photos",
+    "anniversary_history_photos_import_page": "photos",
+    "anniversary_history_photo": "photos",
+    "anniversary_history_photo_upload": "photos",
+    "anniversary_history_photo_save": "photos",
+    "anniversary_history_photo_delete": "photos",
+    "anniversary_history_photo_favorite": "photos",
+    "anniversary_history_sections": "photos",
+    "anniversary_history_photos_publish_selected": "photos",
+    "anniversary_history_photos_delete_selected": "photos",
+    "anniversary_history_photos_download_selected": "photos",
+    "anniversary_teams": "volunteers",
+    "anniversary_volunteer": "volunteers",
+    "anniversary_shift_signup": "volunteers",
+    "anniversary_ministries": "ministries",
+    "anniversary_ministry_idea": "ministries",
+}
 IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp"}
 PHOTO_SHAPES = {"3:2": (1.5, "Wide (3 by 2)"), "1:1": (1.0, "Square"), "2:3": (2 / 3, "Tall (2 by 3)"), "3:1": (3.0, "Banner (3 by 1)"), "16:9": (16 / 9, "Widescreen (16 by 9)")}
 LIBRARY_EXT = IMAGE_EXT | {"tif", "tiff"}
@@ -608,6 +657,11 @@ def create_app(config=None):
         SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
         DATABASE=os.environ.get("BULLETIN_DB", os.path.join(base, "bulletin.db")),
         UPLOAD_DIR=os.environ.get("BULLETIN_UPLOADS", os.path.join(base, "uploads")),
+        ICLOUD_SYNC_INLINE=False,
+        ICLOUD_SYNC_PYTHON=os.environ.get("BULLETIN_PYTHON", ""),
+        ICLOUD_SYNC_STARTUP_TIMEOUT=1.0,
+        ICLOUD_SYNC_QUEUED_TIMEOUT=120,
+        ICLOUD_SYNC_RUNNING_TIMEOUT=900,
         MAX_CONTENT_LENGTH=100 * 1024 * 1024,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
@@ -633,7 +687,9 @@ def create_app(config=None):
         conn = db()
         conn.executescript("""
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE,
-            display_name TEXT, pw_hash TEXT, role TEXT, must_reset INTEGER DEFAULT 0);
+            display_name TEXT, pw_hash TEXT, role TEXT, must_reset INTEGER DEFAULT 0,
+            anniversary_access INTEGER NOT NULL DEFAULT 0,
+            logo_vote INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS sections(id INTEGER PRIMARY KEY, slug TEXT UNIQUE, title TEXT,
             weekly INTEGER, pages INTEGER, position INTEGER, hint TEXT, bulletin_id INTEGER);
         CREATE TABLE IF NOT EXISTS photos(id INTEGER PRIMARY KEY, filename TEXT, title TEXT, alt TEXT,
@@ -652,7 +708,10 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS event_titles(id INTEGER PRIMARY KEY, title TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS anniversary_events(id INTEGER PRIMARY KEY, slug TEXT UNIQUE,
             title TEXT DEFAULT '', event_date TEXT NOT NULL, summary TEXT DEFAULT '',
-            rsvp_open INTEGER DEFAULT 1, published INTEGER DEFAULT 1, position INTEGER DEFAULT 0);
+            rsvp_open INTEGER DEFAULT 1, published INTEGER DEFAULT 1, position INTEGER DEFAULT 0,
+            rsvp_start_date TEXT DEFAULT '',
+            ministry_rsvp_date TEXT DEFAULT '', registered_rsvp_date TEXT DEFAULT '',
+            public_rsvp_date TEXT DEFAULT '');
         CREATE TABLE IF NOT EXISTS anniversary_rsvps(id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL,
             name TEXT NOT NULL, contact TEXT NOT NULL, party_count INTEGER NOT NULL,
             notes TEXT DEFAULT '', created TEXT NOT NULL);
@@ -667,8 +726,7 @@ def create_app(config=None):
             household_name TEXT NOT NULL, email TEXT DEFAULT '', phone TEXT DEFAULT '',
             household_size INTEGER NOT NULL DEFAULT 1, active INTEGER DEFAULT 1,
             registered INTEGER DEFAULT 1, family_group TEXT DEFAULT '',
-            notes TEXT DEFAULT '', external_family_id TEXT DEFAULT '', created TEXT NOT NULL,
-            first_name TEXT NOT NULL DEFAULT '', last_name TEXT NOT NULL DEFAULT '');
+            notes TEXT DEFAULT '', external_family_id TEXT DEFAULT '', created TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS anniversary_parishioners_email ON anniversary_parishioners(email, active);
         CREATE INDEX IF NOT EXISTS anniversary_parishioners_phone ON anniversary_parishioners(phone, active);
         CREATE TABLE IF NOT EXISTS anniversary_family_members(id INTEGER PRIMARY KEY,
@@ -676,8 +734,7 @@ def create_app(config=None):
             first_name TEXT NOT NULL, last_name TEXT DEFAULT '', member_type TEXT DEFAULT '',
             email TEXT DEFAULT '', home_phone TEXT DEFAULT '', mobile_phone TEXT DEFAULT '',
             registered INTEGER DEFAULT 1, active INTEGER DEFAULT 1, family_group TEXT DEFAULT '',
-            member_status TEXT DEFAULT '', access_level TEXT NOT NULL DEFAULT 'none',
-            user_id INTEGER, created TEXT NOT NULL);
+            access_level TEXT NOT NULL DEFAULT 'none', user_id INTEGER, created TEXT NOT NULL);
         CREATE UNIQUE INDEX IF NOT EXISTS anniversary_family_member_external
             ON anniversary_family_members(external_member_id) WHERE external_member_id<>'';
         CREATE INDEX IF NOT EXISTS anniversary_family_member_household
@@ -685,14 +742,6 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS anniversary_rsvp_members(rsvp_id INTEGER NOT NULL,
             family_member_id INTEGER NOT NULL, member_name TEXT NOT NULL,
             PRIMARY KEY(rsvp_id, family_member_id));
-        CREATE TABLE IF NOT EXISTS anniversary_parishioner_sources(id INTEGER PRIMARY KEY,
-            parishioner_id INTEGER NOT NULL, source_system TEXT NOT NULL,
-            source_record_id TEXT NOT NULL, source_name TEXT NOT NULL,
-            email TEXT DEFAULT '', phone TEXT DEFAULT '', active INTEGER DEFAULT 1,
-            max_party_size INTEGER NOT NULL DEFAULT 1, imported_at TEXT NOT NULL,
-            UNIQUE(source_system, source_record_id));
-        CREATE INDEX IF NOT EXISTS anniversary_parishioner_sources_contact
-            ON anniversary_parishioner_sources(source_system, active, email, phone);
         CREATE TABLE IF NOT EXISTS anniversary_concepts(id INTEGER PRIMARY KEY, title TEXT NOT NULL,
             description TEXT DEFAULT '', alt TEXT NOT NULL, image TEXT UNIQUE NOT NULL,
             is_static INTEGER DEFAULT 0, active INTEGER DEFAULT 1, position INTEGER DEFAULT 0,
@@ -723,17 +772,46 @@ def create_app(config=None):
         CREATE TABLE IF NOT EXISTS anniversary_ministries(id INTEGER PRIMARY KEY,
             name TEXT UNIQUE NOT NULL, description TEXT DEFAULT '', active INTEGER DEFAULT 1,
             position INTEGER DEFAULT 0, created TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS anniversary_member_ministries(
+            family_member_id INTEGER NOT NULL, ministry_id INTEGER NOT NULL, created TEXT NOT NULL,
+            PRIMARY KEY(family_member_id, ministry_id));
         CREATE TABLE IF NOT EXISTS anniversary_ministry_ideas(id INTEGER PRIMARY KEY,
             ministry_id INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
             submitted_by INTEGER, submitter_name TEXT DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
             created TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS anniversary_ministry_ideas_ministry
             ON anniversary_ministry_ideas(ministry_id, status, created);
+        CREATE TABLE IF NOT EXISTS anniversary_history_photos(id INTEGER PRIMARY KEY,
+            filename TEXT UNIQUE NOT NULL, title TEXT DEFAULT '', alt TEXT DEFAULT '',
+            caption TEXT DEFAULT '', photo_date TEXT DEFAULT '', source TEXT DEFAULT '',
+            section_id INTEGER, published INTEGER DEFAULT 0, position INTEGER DEFAULT 0,
+            uploaded_by TEXT DEFAULT '', created TEXT NOT NULL,
+            source_id TEXT DEFAULT '', source_album TEXT DEFAULT '', source_batch TEXT DEFAULT '');
+        CREATE TABLE IF NOT EXISTS anniversary_history_sections(id INTEGER PRIMARY KEY,
+            name TEXT UNIQUE NOT NULL, description TEXT DEFAULT '',
+            active INTEGER DEFAULT 1, position INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS anniversary_history_photo_sections(
+            photo_id INTEGER NOT NULL, section_id INTEGER NOT NULL,
+            PRIMARY KEY(photo_id, section_id));
+        CREATE TABLE IF NOT EXISTS anniversary_history_favorites(
+            user_id INTEGER NOT NULL, photo_id INTEGER NOT NULL,
+            PRIMARY KEY(user_id, photo_id));
+        CREATE TABLE IF NOT EXISTS anniversary_history_stories(id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL, body TEXT NOT NULL, story_date TEXT DEFAULT '',
+            source TEXT DEFAULT '', imported_from TEXT DEFAULT '',
+            document_filename TEXT DEFAULT '', document_mimetype TEXT DEFAULT '',
+            document_thumbnail TEXT DEFAULT '',
+            published INTEGER DEFAULT 0, position INTEGER DEFAULT 0,
+            uploaded_by TEXT DEFAULT '', created TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS anniversary_history_stories_status
+            ON anniversary_history_stories(published, position);
         CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, bulletin_id INTEGER, label TEXT, snapshot TEXT, created TEXT, by TEXT);
         CREATE TABLE IF NOT EXISTS user_sections(user_id INTEGER, section_id INTEGER,
             PRIMARY KEY(user_id, section_id));
         CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
         CREATE TABLE IF NOT EXISTS user_areas(user_id INTEGER, area TEXT, PRIMARY KEY(user_id, area));
+        CREATE TABLE IF NOT EXISTS anniversary_user_areas(
+            user_id INTEGER NOT NULL, area TEXT NOT NULL, PRIMARY KEY(user_id, area));
         CREATE TABLE IF NOT EXISTS bulletins(id INTEGER PRIMARY KEY, sunday TEXT UNIQUE,
             theme TEXT DEFAULT '', status TEXT DEFAULT 'draft');
         CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, bulletin_id INTEGER, section_id INTEGER,
@@ -742,53 +820,89 @@ def create_app(config=None):
             carried INTEGER DEFAULT 0, updated_by TEXT DEFAULT '', position REAL DEFAULT 0,
             pages INTEGER DEFAULT 1, cols INTEGER DEFAULT 1, UNIQUE(bulletin_id, section_id));
         """)
+        if not conn.execute("""SELECT 1 FROM meta
+                WHERE k='anniversary_user_areas_migrated'""").fetchone():
+            for area in ANNIVERSARY_AREAS:
+                conn.execute("""INSERT OR IGNORE INTO anniversary_user_areas(user_id,area)
+                    SELECT id,? FROM users
+                    WHERE role='anniversary' OR anniversary_access=1""", (area,))
+            conn.execute("""INSERT INTO meta(k,v)
+                VALUES('anniversary_user_areas_migrated','1')""")
         if not conn.execute("SELECT 1 FROM sections").fetchone():
             for i, (slug, title, weekly, pages, hint) in enumerate(DEFAULT_SECTIONS):
                 conn.execute("INSERT INTO sections(slug,title,weekly,pages,position,hint) VALUES(?,?,?,?,?,?)",
                              (slug, title, weekly, pages, i, hint))
         if "volunteer_hours" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_volunteer_slots)")}:
             conn.execute("ALTER TABLE anniversary_volunteer_slots ADD COLUMN volunteer_hours REAL NOT NULL DEFAULT 0")
+        if "section_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_history_photos)")}:
+            conn.execute("ALTER TABLE anniversary_history_photos ADD COLUMN section_id INTEGER")
+        photo_columns = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_history_photos)")}
+        for column in ("source_id", "source_album", "source_batch"):
+            if column not in photo_columns:
+                conn.execute(f"""ALTER TABLE anniversary_history_photos
+                    ADD COLUMN {column} TEXT DEFAULT ''""")
+        conn.execute("""CREATE INDEX IF NOT EXISTS anniversary_history_photos_section
+            ON anniversary_history_photos(section_id, published, position)""")
+        conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS anniversary_history_photos_source
+            ON anniversary_history_photos(source_id) WHERE source_id<>''""")
+        conn.execute("""CREATE INDEX IF NOT EXISTS anniversary_history_photo_sections_section
+            ON anniversary_history_photo_sections(section_id, photo_id)""")
+        for position, name in enumerate(("Birthdays", "Anniversaries", "Communion", "Confirmation")):
+            conn.execute("""INSERT OR IGNORE INTO anniversary_history_sections
+                (name,description,active,position) VALUES(?,?,1,?)""",
+                         (name, f"Photos related to {name.lower()}.", position))
+        conn.execute("""INSERT OR IGNORE INTO anniversary_history_photo_sections(photo_id,section_id)
+            SELECT id,section_id FROM anniversary_history_photos WHERE section_id IS NOT NULL""")
+        story_columns = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_history_stories)")}
+        if "document_filename" not in story_columns:
+            conn.execute("ALTER TABLE anniversary_history_stories ADD COLUMN document_filename TEXT DEFAULT ''")
+        if "document_mimetype" not in story_columns:
+            conn.execute("ALTER TABLE anniversary_history_stories ADD COLUMN document_mimetype TEXT DEFAULT ''")
+        if "document_thumbnail" not in story_columns:
+            conn.execute("ALTER TABLE anniversary_history_stories ADD COLUMN document_thumbnail TEXT DEFAULT ''")
         if "rsvp_phase" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_events)")}:
             conn.execute("ALTER TABLE anniversary_events ADD COLUMN rsvp_phase TEXT NOT NULL DEFAULT 'public'")
+        event_columns = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_events)")}
+        for column in ("rsvp_start_date", "ministry_rsvp_date", "registered_rsvp_date",
+                       "public_rsvp_date"):
+            if column not in event_columns:
+                conn.execute(f"ALTER TABLE anniversary_events ADD COLUMN {column} TEXT DEFAULT ''")
         if "parishioner_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}:
             conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN parishioner_id INTEGER")
-        rsvp_cols = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}
-        if "attendee_names" not in rsvp_cols:
-            conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN attendee_names TEXT NOT NULL DEFAULT ''")
-        if "registrant_type" not in rsvp_cols:
-            conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN registrant_type TEXT NOT NULL DEFAULT ''")
-        parishioner_cols = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_parishioners)")}
-        if "first_name" not in parishioner_cols:
-            conn.execute("ALTER TABLE anniversary_parishioners ADD COLUMN first_name TEXT NOT NULL DEFAULT ''")
-        if "last_name" not in parishioner_cols:
-            conn.execute("ALTER TABLE anniversary_parishioners ADD COLUMN last_name TEXT NOT NULL DEFAULT ''")
-        if "external_family_id" not in parishioner_cols:
+        rsvp_columns = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_rsvps)")}
+        if "status" not in rsvp_columns:
+            conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN status TEXT NOT NULL DEFAULT 'approved'")
+        if "verification_household" not in rsvp_columns:
+            conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN verification_household TEXT DEFAULT ''")
+        if "verification_attendees" not in rsvp_columns:
+            conn.execute("ALTER TABLE anniversary_rsvps ADD COLUMN verification_attendees TEXT DEFAULT ''")
+        if "external_family_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_parishioners)")}:
             conn.execute("ALTER TABLE anniversary_parishioners ADD COLUMN external_family_id TEXT DEFAULT ''")
-        if "registered" not in parishioner_cols:
+        if "registered" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_parishioners)")}:
             conn.execute("ALTER TABLE anniversary_parishioners ADD COLUMN registered INTEGER DEFAULT 1")
-        if "family_group" not in parishioner_cols:
+        if "family_group" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_parishioners)")}:
             conn.execute("ALTER TABLE anniversary_parishioners ADD COLUMN family_group TEXT DEFAULT ''")
-        family_member_cols = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_family_members)")}
-        if "member_status" not in family_member_cols:
-            conn.execute("ALTER TABLE anniversary_family_members ADD COLUMN member_status TEXT DEFAULT ''")
+        family_member_columns = {r[1] for r in conn.execute("PRAGMA table_info(anniversary_family_members)")}
+        if "access_level" not in family_member_columns:
+            conn.execute("ALTER TABLE anniversary_family_members ADD COLUMN access_level TEXT NOT NULL DEFAULT 'none'")
+        if "user_id" not in family_member_columns:
+            conn.execute("ALTER TABLE anniversary_family_members ADD COLUMN user_id INTEGER")
+        if "family_member_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_team_members)")}:
+            conn.execute("ALTER TABLE anniversary_team_members ADD COLUMN family_member_id INTEGER")
+        if "family_member_id" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_shift_signups)")}:
+            conn.execute("ALTER TABLE anniversary_shift_signups ADD COLUMN family_member_id INTEGER")
+        conn.execute("""CREATE INDEX IF NOT EXISTS anniversary_family_member_access
+            ON anniversary_family_members(access_level, user_id)""")
+        conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS anniversary_family_member_user
+            ON anniversary_family_members(user_id) WHERE user_id IS NOT NULL""")
+        conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS anniversary_team_family_member
+            ON anniversary_team_members(team_id, family_member_id) WHERE family_member_id IS NOT NULL""")
+        conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS anniversary_slot_family_member
+            ON anniversary_shift_signups(slot_id, family_member_id) WHERE family_member_id IS NOT NULL""")
+        conn.execute("""CREATE INDEX IF NOT EXISTS anniversary_member_ministries_ministry
+            ON anniversary_member_ministries(ministry_id, family_member_id)""")
         conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS anniversary_parishioners_external
             ON anniversary_parishioners(external_family_id) WHERE external_family_id<>''""")
-        populated_parishioners = set()
-        for source in conn.execute("""SELECT p.id, s.source_name
-            FROM anniversary_parishioners p
-            JOIN anniversary_parishioner_sources s ON s.parishioner_id=p.id
-            WHERE p.first_name='' AND p.last_name='' AND s.active=1
-            ORDER BY s.id""").fetchall():
-            if source["id"] in populated_parishioners:
-                continue
-            name_parts = source["source_name"].strip().rsplit(None, 1)
-            if name_parts:
-                conn.execute("""UPDATE anniversary_parishioners SET first_name=?,last_name=?
-                    WHERE id=? AND first_name='' AND last_name=''""",
-                             (name_parts[0][:80],
-                              name_parts[1][:80] if len(name_parts) == 2 else "",
-                              source["id"]))
-                populated_parishioners.add(source["id"])
         if "deleted" not in {r[1] for r in conn.execute("PRAGMA table_info(anniversary_concepts)")}:
             conn.execute("ALTER TABLE anniversary_concepts ADD COLUMN deleted INTEGER DEFAULT 0")
         for slug, title, weekly, pages, hint in DEFAULT_SECTIONS:
@@ -816,6 +930,13 @@ def create_app(config=None):
             conn.execute("ALTER TABLE photos ADD COLUMN meta TEXT DEFAULT ''")
         if "active" not in ucols:
             conn.execute("ALTER TABLE users ADD COLUMN active INTEGER DEFAULT 1")
+        if "anniversary_access" not in ucols:
+            conn.execute("ALTER TABLE users ADD COLUMN anniversary_access INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE users SET anniversary_access=1 WHERE role='anniversary'")
+        if "logo_vote" not in ucols:
+            conn.execute("ALTER TABLE users ADD COLUMN logo_vote INTEGER NOT NULL DEFAULT 0")
+            conn.execute("""UPDATE users SET logo_vote=1
+                WHERE role='anniversary' OR anniversary_access=1""")
         for col in ("email", "last_login", "last_seen"):
             if col not in ucols:
                 conn.execute(f"ALTER TABLE users ADD COLUMN {col} TEXT DEFAULT ''")
@@ -947,6 +1068,7 @@ def create_app(config=None):
     @app.before_request
     def load_user():
         g.user = None
+        g.anniversary_rsvp_only = False
         uid = session.get("uid")
         if uid:
             g.user = db().execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
@@ -976,6 +1098,29 @@ def create_app(config=None):
             if request.endpoint == "dashboard":
                 return redirect(url_for("anniversary"))
             abort(403)
+
+    @app.before_request
+    def enforce_anniversary_rsvp_only():
+        if not request.path.startswith("/65th-anniversary"):
+            return
+        row = db().execute("SELECT v FROM meta WHERE k='anniversary_rsvp_only'").fetchone()
+        g.anniversary_rsvp_only = bool(row and row["v"] == "1")
+        if not g.anniversary_rsvp_only:
+            return
+        if g.user and g.user["role"] in ("admin", "editor"):
+            return
+        if request.endpoint == "anniversary_rsvp_page":
+            return redirect(url_for("anniversary"))
+        allowed = {"anniversary", "anniversary_rsvp", "anniversary_family_lookup",
+                   "anniversary_rsvp_assistance"}
+        area = ANNIVERSARY_ENDPOINT_AREAS.get(request.endpoint)
+        if area and has_anniversary_area(area):
+            return
+        if request.endpoint == "anniversary_history" and (
+                has_anniversary_area("stories") or has_anniversary_area("photos")):
+            return
+        if request.endpoint not in allowed:
+            abort(404)
 
     app.jinja_env.globals["csrf"] = lambda: session.get("csrf", "")
 
@@ -1240,7 +1385,7 @@ def create_app(config=None):
             from PIL import Image
             with Image.open(os.path.join(app.config["UPLOAD_DIR"], name)) as im:
                 ratio = im.size[0] / im.size[1]
-        except Exception:
+        except (OSError, ValueError):
             return None
         w, h = 1 - l - r, 1 - t - b
         return dict(ar=h / (ratio * w), box="position:relative;overflow:hidden;height:0;padding-bottom:%.3f%%" % (100 * h / (ratio * w)),
@@ -1695,6 +1840,71 @@ def create_app(config=None):
                 return fn(*a, **kw)
             return wrapper
         return deco
+
+    def has_anniversary_access(user=None):
+        user = user or g.user
+        return bool(user and (user["role"] == "anniversary" or user["anniversary_access"]))
+
+    app.jinja_env.globals["has_anniversary_access"] = has_anniversary_access
+
+    def has_anniversary_area(area, user=None):
+        user = user or g.user
+        if not user or area not in ANNIVERSARY_AREAS:
+            return False
+        if user["role"] in ("admin", "editor"):
+            return True
+        if not has_anniversary_access(user):
+            return False
+        return bool(db().execute("""SELECT 1 FROM anniversary_user_areas
+            WHERE user_id=? AND area=?""", (user["id"], area)).fetchone())
+
+    app.jinja_env.globals["has_anniversary_area"] = has_anniversary_area
+    app.jinja_env.globals["anniversary_area_labels"] = ANNIVERSARY_AREAS
+
+    def has_logo_vote(user=None):
+        user = user or g.user
+        return bool(user and (user["role"] == "admin" or
+                              (has_anniversary_access(user) and user["logo_vote"])))
+
+    app.jinja_env.globals["has_logo_vote"] = has_logo_vote
+
+    def need_anniversary_access(fn):
+        @wraps(fn)
+        def wrapper(*a, **kw):
+            if not g.user:
+                return redirect(url_for("login", next=request.path))
+            if not has_anniversary_access():
+                abort(403)
+            return fn(*a, **kw)
+        return wrapper
+
+    def can_contribute_history(area, user=None):
+        user = user or g.user
+        return has_anniversary_area(area, user)
+
+    app.jinja_env.globals["can_contribute_history"] = can_contribute_history
+
+    def need_anniversary_area(area):
+        def decorator(fn):
+            @wraps(fn)
+            def wrapper(*a, **kw):
+                if not g.user:
+                    return redirect(url_for("login", next=request.path))
+                if not has_anniversary_area(area):
+                    abort(403)
+                return fn(*a, **kw)
+            return wrapper
+        return decorator
+
+    def need_logo_vote(fn):
+        @wraps(fn)
+        def wrapper(*a, **kw):
+            if not g.user:
+                return redirect(url_for("login", next=request.path))
+            if not has_logo_vote():
+                abort(403)
+            return fn(*a, **kw)
+        return wrapper
 
     AREAS = (("ads", "Advertisements"), ("library", "Photo library"), ("browse", "Browse photos"), ("slides", "Mass slides (AV Ministry)"), ("choir", "Choir: find and download music"))
 
@@ -2159,23 +2369,21 @@ def create_app(config=None):
         if request.method == "POST":
             name = request.form.get("display_name", "").strip()[:160]
             email = request.form.get("email", "").strip().lower()[:200]
-            password = request.form.get("password", "")
             if len(name) < 2:
                 flash("Enter your name.", "error")
             elif not EMAIL_RE.match(email):
                 flash("Enter a valid email address.", "error")
-            elif len(password) < 10 or password != request.form.get("again", ""):
-                flash("Type the same password twice, at least 10 characters.", "error")
             elif db().execute("SELECT id FROM users WHERE username=? OR email=?", (email, email)).fetchone():
                 flash("An account already uses that email address. Sign in or reset its password.", "error")
             else:
                 conn = db()
                 conn.execute("""INSERT INTO users
-                    (username,email,display_name,pw_hash,role,must_reset,active)
-                    VALUES(?,?,?,?,?,0,0)""",
-                             (email, email, name, generate_password_hash(password), "anniversary"))
+                    (username,email,display_name,pw_hash,role,must_reset,active,anniversary_access)
+                    VALUES(?,?,?,?,?,1,0,1)""",
+                             (email, email, name,
+                              generate_password_hash(secrets.token_urlsafe(24)), "anniversary"))
                 conn.commit()
-                flash("Your anniversary account request was received. You can sign in after an administrator approves it.", "ok")
+                flash("Your anniversary access request was received. If it is approved, you will receive an email with a link to create your password.", "ok")
                 return redirect(url_for("login"))
         return render_template("anniversary_register.html")
 
@@ -2236,6 +2444,14 @@ def create_app(config=None):
                 "Open this link to choose your password and finish registering (good for 7 days):\n\n%s\n\n"
                 "Your sign-in is this email address.\n" % (u["display_name"] or u["username"], link))
         return send_mail(u["email"], "Finish setting up your bulletin account", body), link
+
+    def invite_anniversary_user(u):
+        link = url_for("register", token=make_token(u["id"], "invite", 24 * 7), _external=True)
+        body = ("Hello %s,\n\nYou have been granted access to the St. Peter 65th Anniversary site.\n"
+                "Open this link to choose your password and finish registering (good for 7 days):\n\n%s\n\n"
+                "Your sign-in is this email address.\n"
+                % (u["display_name"] or u["username"], link))
+        return send_mail(u["email"], "Finish setting up your anniversary account", body), link
 
     @app.route("/register/<token>", methods=["GET", "POST"])
     def register(token):
@@ -2376,133 +2592,230 @@ def create_app(config=None):
 
     @app.route("/65th-anniversary")
     def anniversary():
-        events = anniversary_events_with_status(db())
+        if g.anniversary_rsvp_only and not (g.user and g.user["role"] in ("admin", "editor")):
+            return anniversary_rsvp_page()
+        events = db().execute("""SELECT * FROM anniversary_events
+            WHERE published=1 ORDER BY event_date, position, id""").fetchall()
         return render_template("anniversary.html", events=events)
 
     @app.route("/65th-anniversary/rsvp")
     def anniversary_rsvp_page():
         conn = db()
-        events = anniversary_events_with_status(conn)
+        events = [dict(row) for row in conn.execute("""SELECT * FROM anniversary_events
+            WHERE published=1 ORDER BY event_date, position, id""").fetchall()]
+        for event in events:
+            event["rsvp_phase"] = effective_anniversary_rsvp_phase(event)
+            event["accepting_rsvps"] = bool(event["rsvp_open"]
+                                             and event["rsvp_phase"] != "closed")
         verified = session.get("anniversary_verified_families") or {}
         family_by_event = {}
         for event in events:
             household_id = verified.get(str(event["id"]))
             if not household_id:
                 continue
-            household = anniversary_parishioner_with_priority(conn, household_id)
-            if household:
-                family_by_event[event["id"]] = {
-                    "household": household,
-                    "members": anniversary_family_members(conn, household_id),
-                }
-        return render_template("anniversary_rsvp.html", events=events,
-                               family_by_event=family_by_event,
-                               show_rsvp_help=any(event["registration_open"] for event in events))
+            household = conn.execute("""SELECT * FROM anniversary_parishioners
+                WHERE id=?""", (household_id,)).fetchone()
+            if not household or not anniversary_household_phase_eligible(
+                    conn, household_id, event["rsvp_phase"]):
+                continue
+            members = conn.execute("""SELECT * FROM anniversary_family_members
+                WHERE parishioner_id=? ORDER BY active DESC, registered DESC,
+                CASE member_type WHEN 'Head' THEN 0 WHEN 'Husband' THEN 1 WHEN 'Wife' THEN 2 ELSE 3 END,
+                last_name, first_name, id""", (household_id,)).fetchall()
+            family_by_event[event["id"]] = {"household": household, "members": members}
+        return render_template("anniversary_rsvp.html", events=events, family_by_event=family_by_event)
+
+    def anniversary_rsvp_url(event_id=None):
+        endpoint = "anniversary" if g.anniversary_rsvp_only and not (
+            g.user and g.user["role"] in ("admin", "editor")) else "anniversary_rsvp_page"
+        target = url_for(endpoint)
+        return target + (f"#event-{event_id}" if event_id else "")
+
+    def normalized_anniversary_phone(value):
+        digits = re.sub(r"\D", "", value or "")
+        return digits[-10:] if len(digits) >= 10 else digits
+
+    def effective_anniversary_rsvp_phase(event, today=None):
+        today = (today or date.today()).isoformat()
+        start_date = event["rsvp_start_date"] or ""
+        if start_date and today < start_date:
+            return "closed"
+        ministry_date = event["ministry_rsvp_date"] or ""
+        registered_date = event["registered_rsvp_date"] or ""
+        public_date = event["public_rsvp_date"] or ""
+        if ministry_date and registered_date and public_date:
+            if today >= public_date:
+                return "public"
+            if today >= registered_date:
+                return "registered"
+            if today >= ministry_date:
+                return "ministry"
+            return "closed"
+        return event["rsvp_phase"] if event["rsvp_phase"] in (
+            "ministry", "registered", "registered_all", "registered_guests", "public"
+        ) else "public"
+
+    def anniversary_household_has_ministry_priority(conn, household_id):
+        return bool(conn.execute("""SELECT 1
+            FROM anniversary_family_members m
+            WHERE m.parishioner_id=? AND m.active=1 AND m.registered=1
+            AND EXISTS (
+                SELECT 1 FROM anniversary_member_ministries mm
+                JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+                WHERE mm.family_member_id=m.id AND ministry.active=1
+            ) LIMIT 1""", (household_id,)).fetchone())
+
+    def anniversary_household_phase_eligible(conn, household_id, phase):
+        household = conn.execute("""SELECT active,registered FROM anniversary_parishioners
+            WHERE id=?""", (household_id,)).fetchone()
+        if not household:
+            return False
+        if phase == "ministry":
+            return bool(household["active"] and household["registered"]
+                        and anniversary_household_has_ministry_priority(conn, household_id))
+        if phase == "registered":
+            return bool(household["active"] and household["registered"])
+        if phase in ("registered_all", "registered_guests"):
+            return bool(household["registered"])
+        return True
 
     @app.route("/65th-anniversary/events/<int:event_id>/family", methods=["POST"])
     def anniversary_family_lookup(event_id):
         conn = db()
         event = conn.execute("""SELECT * FROM anniversary_events
-            WHERE id=? AND published=1""", (event_id,)).fetchone()
+            WHERE id=? AND published=1 AND rsvp_open=1""", (event_id,)).fetchone()
         if not event:
             abort(404)
-        status = anniversary_event_status(conn, event)
-        if not status["accepting_submissions"]:
-            flash("Anniversary registration has not opened yet.", "error")
-            return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
-
+        event = dict(event)
+        event["rsvp_phase"] = effective_anniversary_rsvp_phase(event)
+        if event["rsvp_phase"] == "closed":
+            flash("Registration has not opened for this event yet.", "error")
+            return redirect(anniversary_rsvp_url(event_id))
         email = request.form.get("email", "").strip().lower()[:200]
-        phone = re.sub(r"\D", "", request.form.get("phone", ""))
-        phone = (phone[-10:] if len(phone) >= 10 else phone)[:20]
+        phone = normalized_anniversary_phone(request.form.get("phone", "").strip())[:20]
         first_name = request.form.get("first_name", "").strip()[:80]
         last_name = request.form.get("last_name", "").strip()[:80]
+        household_name = request.form.get("household_name", "").strip()[:160]
+        lookup_name = " ".join(part for part in (first_name, last_name) if part) or household_name
         conditions, values = [], []
         if email:
-            conditions.append("(p.email=? OR m.email=? OR (s.active=1 AND s.email=?))")
-            values.extend((email, email, email))
+            conditions.extend(("p.email=?", "m.email=?"))
+            values.extend((email, email))
         if len(phone) >= 7:
-            conditions.append("""(p.phone=? OR m.home_phone=? OR m.mobile_phone=?
-                OR (s.active=1 AND s.phone=?))""")
-            values.extend((phone, phone, phone, phone))
-        if first_name and last_name:
-            conditions.append("""((lower(trim(p.first_name))=lower(trim(?))
-                AND lower(trim(p.last_name))=lower(trim(?)))
-                OR (lower(trim(m.first_name))=lower(trim(?))
-                AND lower(trim(m.last_name))=lower(trim(?)))
-                OR lower(trim(s.source_name))=lower(trim(?)))""")
-            values.extend((first_name, last_name, first_name, last_name,
-                           f"{first_name} {last_name}"))
-        if not conditions:
-            flash("Enter an email, phone number, or both first and last name.", "error")
-            return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
-
-        matches = conn.execute("""SELECT DISTINCT p.id
-            FROM anniversary_parishioners p
-            LEFT JOIN anniversary_family_members m ON m.parishioner_id=p.id
-                AND m.registered=1
-                AND (lower(trim(m.member_status)) IN ('active','inactive')
-                    OR (trim(m.member_status)='' AND m.active=1))
-                AND lower(trim(m.family_group)) NOT IN ('moved','deceased','retired','unknown')
-            LEFT JOIN anniversary_parishioner_sources s ON s.parishioner_id=p.id
-            WHERE p.active=1 AND (""" + " OR ".join(conditions) + ")", values).fetchall()
-        if len(matches) != 1:
-            message = "No single active parish family matched that information."
-            if status["registration_open"]:
-                message += " Check the entry or contact Joanne Deithorn at 561-389-6660 for help."
-            flash(message, "error")
+            conditions.extend(("p.phone=?", "m.home_phone=?", "m.mobile_phone=?"))
+            values.extend((phone, phone, phone))
+        if conditions:
+            matches = conn.execute("""SELECT DISTINCT p.id FROM anniversary_parishioners p
+                LEFT JOIN anniversary_family_members m ON m.parishioner_id=p.id
+                WHERE """ + " OR ".join(conditions), values).fetchall()
+        elif (first_name and last_name) or len(household_name) >= 2:
+            candidates = conn.execute("""SELECT p.id,p.household_name,m.first_name,m.last_name
+                FROM anniversary_parishioners p
+                LEFT JOIN anniversary_family_members m ON m.parishioner_id=p.id
+                WHERE TRIM(COALESCE(p.email,''))='' AND TRIM(COALESCE(p.phone,''))=''
+                AND NOT EXISTS (
+                    SELECT 1 FROM anniversary_family_members m
+                    WHERE m.parishioner_id=p.id AND m.active=1
+                    AND (TRIM(COALESCE(m.email,''))<>''
+                         OR TRIM(COALESCE(m.home_phone,''))<>''
+                         OR TRIM(COALESCE(m.mobile_phone,''))<>'')
+                )""").fetchall()
+            requested_tokens = set(re.findall(r"[a-z0-9]+", lookup_name.lower()))
+            candidate_names = {}
+            for candidate in candidates:
+                names = candidate_names.setdefault(candidate["id"], [])
+                names.append(candidate["household_name"] or "")
+                names.append(" ".join(part for part in (
+                    candidate["first_name"], candidate["last_name"]) if part))
+            matches = [] if len(requested_tokens) < 2 else [
+                {"id": candidate_id} for candidate_id, names in candidate_names.items()
+                if anniversary_household_phase_eligible(
+                    conn, candidate_id, event["rsvp_phase"])
+                if any(requested_tokens.issubset(set(re.findall(
+                    r"[a-z0-9]+", candidate_name.lower())))
+                       for candidate_name in names)]
         else:
-            verified = dict(session.get("anniversary_verified_families") or {})
-            verified[str(event_id)] = matches[0]["id"]
-            session["anniversary_verified_families"] = verified
-            flash("Family found. Select each family member who will attend.", "ok")
-        return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
+            flash("Enter a registered email, phone number, or both first and last name.", "error")
+            return redirect(anniversary_rsvp_url(event_id))
+        if len(matches) != 1:
+            flash("No single eligible parish family matched that information. Check the entry or submit it for parish verification.", "error")
+        else:
+            family = conn.execute("""SELECT id, active, registered FROM anniversary_parishioners
+                WHERE id=?""", (matches[0]["id"],)).fetchone()
+            eligible = family and anniversary_household_phase_eligible(
+                conn, family["id"], event["rsvp_phase"])
+            if not eligible:
+                flash("No single eligible parish family matched that information. Try another listed email or phone, or contact the parish office.", "error")
+            else:
+                verified = dict(session.get("anniversary_verified_families") or {})
+                verified[str(event_id)] = family["id"]
+                session["anniversary_verified_families"] = verified
+                flash("Family found. Select each registered family member who will attend.", "ok")
+        return redirect(anniversary_rsvp_url(event_id))
 
-    @app.route("/65th-anniversary/events/<int:event_id>/family/reset", methods=["POST"])
-    def anniversary_family_reset(event_id):
-        event = db().execute("""SELECT id FROM anniversary_events
-            WHERE id=? AND published=1""", (event_id,)).fetchone()
+    @app.route("/65th-anniversary/events/<int:event_id>/rsvp-assistance", methods=["GET", "POST"])
+    def anniversary_rsvp_assistance(event_id):
+        conn = db()
+        event = conn.execute("""SELECT * FROM anniversary_events
+            WHERE id=? AND published=1 AND rsvp_open=1""", (event_id,)).fetchone()
         if not event:
             abort(404)
-        verified = dict(session.get("anniversary_verified_families") or {})
-        verified.pop(str(event_id), None)
-        session["anniversary_verified_families"] = verified
-        flash("Family selection cleared. Search again using the correct information.", "ok")
-        return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
-
-    @app.route("/65th-anniversary/rsvp/confirmation")
-    def anniversary_rsvp_confirmation():
-        rsvp_id = session.get("anniversary_confirmation_rsvp_id")
-        if not rsvp_id:
-            return redirect(url_for("anniversary_rsvp_page"))
-        rsvp = db().execute("""SELECT r.*, e.title AS event_title, e.event_date
-            FROM anniversary_rsvps r
-            JOIN anniversary_events e ON e.id=r.event_id
-            WHERE r.id=?""", (rsvp_id,)).fetchone()
-        if not rsvp:
-            session.pop("anniversary_confirmation_rsvp_id", None)
-            return redirect(url_for("anniversary_rsvp_page"))
-        first_name = rsvp["name"].split()[0] if rsvp["name"].split() else rsvp["name"]
-        return render_template("anniversary_rsvp_confirmation.html", rsvp=rsvp,
-                               first_name=first_name,
-                               attendee_names=rsvp["attendee_names"].splitlines(),
-                               bring_dish=rsvp["event_date"] == "2027-01-13")
-
-    @app.route("/65th-anniversary/rsvp/already-registered")
-    def anniversary_already_registered():
-        rsvp_id = session.get("anniversary_existing_rsvp_id")
-        if not rsvp_id:
-            return redirect(url_for("anniversary_rsvp_page"))
-        rsvp = db().execute("""SELECT r.*, e.title AS event_title, e.event_date
-            FROM anniversary_rsvps r
-            JOIN anniversary_events e ON e.id=r.event_id
-            WHERE r.id=?""", (rsvp_id,)).fetchone()
-        if not rsvp:
-            session.pop("anniversary_existing_rsvp_id", None)
-            return redirect(url_for("anniversary_rsvp_page"))
-        first_name = rsvp["name"].split()[0] if rsvp["name"].split() else rsvp["name"]
-        return render_template("anniversary_already_registered.html", rsvp=rsvp,
-                               first_name=first_name,
-                               attendee_names=rsvp["attendee_names"].splitlines())
+        event = dict(event)
+        event["rsvp_phase"] = effective_anniversary_rsvp_phase(event)
+        if event["rsvp_phase"] not in (
+                "ministry", "registered", "registered_all", "registered_guests"):
+            abort(404)
+        if request.method == "GET":
+            return render_template("anniversary_rsvp_assistance.html", event=event, form={})
+        first_name = request.form.get("first_name", "").strip()[:80]
+        last_name = request.form.get("last_name", "").strip()[:80]
+        name = " ".join(part for part in (first_name, last_name) if part)
+        if not name:
+            name = request.form.get("name", "").strip()[:120]
+        household = name or request.form.get("household_name", "").strip()[:160]
+        attendees = request.form.get("attendee_names", "").strip()[:2000]
+        email = request.form.get("email", "").strip().lower()[:200]
+        phone = normalized_anniversary_phone(request.form.get("phone", "").strip())[:20]
+        notes = request.form.get("notes", "").strip()[:2000]
+        try:
+            party_count = int(request.form.get("party_count", "0"))
+        except ValueError:
+            party_count = 0
+        errors = []
+        if not first_name and not request.form.get("name", "").strip():
+            errors.append("Enter your first name.")
+        if not last_name and not request.form.get("name", "").strip():
+            errors.append("Enter your last name.")
+        if len(attendees) < 2:
+            errors.append("List the family members who plan to attend.")
+        if not email and len(phone) < 7:
+            errors.append("Enter a current email address or phone number where the parish can reach you.")
+        elif email and ("@" not in email or len(email) < 5):
+            errors.append("Enter a valid email address.")
+        if party_count < 1 or party_count > 50:
+            errors.append("Enter the number of registered family members attending.")
+        contact = " / ".join(part for part in (email, phone) if part)
+        if not errors and conn.execute("""SELECT 1 FROM anniversary_rsvps
+                WHERE event_id=? AND status IN ('pending','approved')
+                AND verification_household<>'' AND LOWER(verification_household)=LOWER(?)""",
+                                       (event_id, household)).fetchone():
+            errors.append("A registration request for this household is already pending or approved. Contact the parish office to make a change.")
+        if errors:
+            for message in errors:
+                flash(message, "error")
+            return render_template("anniversary_rsvp_assistance.html",
+                                   event=event, form=request.form), 400
+        conn.execute("""INSERT INTO anniversary_rsvps
+            (event_id,name,contact,party_count,notes,created,status,
+             verification_household,verification_attendees)
+            VALUES(?,?,?,?,?,?,'pending',?,?)""",
+                     (event_id, name, contact, party_count, notes,
+                      datetime.utcnow().isoformat(timespec="seconds"),
+                      household, attendees))
+        conn.commit()
+        flash("Your registration request was received and is awaiting parish verification. "
+              "The parish will contact you using the information provided.", "ok")
+        return redirect(anniversary_rsvp_url(event_id))
 
     @app.route("/65th-anniversary/graphics")
     def anniversary_graphics():
@@ -2520,6 +2833,759 @@ def create_app(config=None):
     @app.route("/65th-anniversary/history")
     def anniversary_history():
         return render_template("anniversary_history.html")
+
+    @app.route("/65th-anniversary/history/stories")
+    def anniversary_history_stories():
+        return anniversary_history_stories_page(False)
+
+    @app.route("/65th-anniversary/history/stories/import")
+    @need_anniversary_area("stories")
+    def anniversary_history_stories_import_page():
+        return anniversary_history_stories_page(True)
+
+    def anniversary_history_stories_page(manage):
+        conn = db()
+        q = request.args.get("q", "").strip()[:200]
+        where = ["published=1"]
+        args = []
+        if manage:
+            if g.user["role"] == "admin":
+                where = ["1=1"]
+            else:
+                where = ["(published=1 OR uploaded_by=?)"]
+                args.append(g.user["username"])
+        if q:
+            where.append("(title LIKE ? OR body LIKE ? OR source LIKE ?)")
+            args.extend([f"%{q}%"] * 3)
+        stories = conn.execute("""SELECT * FROM anniversary_history_stories
+            WHERE """ + " AND ".join(where) + """
+            ORDER BY published DESC, position, story_date, id""", args).fetchall()
+        return render_template("anniversary_history_stories.html", stories=stories, q=q,
+                               manage=manage)
+
+    @app.route("/65th-anniversary/history/stories/<int:story_id>/document")
+    def anniversary_history_story_document(story_id):
+        story = db().execute("SELECT * FROM anniversary_history_stories WHERE id=?",
+                             (story_id,)).fetchone()
+        may_preview = bool(g.user and story and
+                           (g.user["role"] == "admin" or
+                            (can_contribute_history("stories") and
+                             story["uploaded_by"] == g.user["username"])))
+        if not story or not story["document_filename"] or (not story["published"] and not may_preview):
+            abort(404)
+        path = os.path.join(app.config["UPLOAD_DIR"], os.path.basename(story["document_filename"]))
+        if not os.path.isfile(path):
+            abort(404)
+        mimetype = story["document_mimetype"] or "application/octet-stream"
+        download = request.args.get("download") == "1" or mimetype != "application/pdf"
+        return send_file(path, mimetype=mimetype, as_attachment=download,
+                         download_name=story["imported_from"] or os.path.basename(path))
+
+    @app.route("/65th-anniversary/history/stories/<int:story_id>/thumbnail")
+    def anniversary_history_story_thumbnail(story_id):
+        story = db().execute("SELECT * FROM anniversary_history_stories WHERE id=?",
+                             (story_id,)).fetchone()
+        may_preview = bool(g.user and story and
+                           (g.user["role"] == "admin" or
+                            (can_contribute_history("stories") and
+                             story["uploaded_by"] == g.user["username"])))
+        if not story or not story["document_thumbnail"] or (not story["published"] and not may_preview):
+            abort(404)
+        return send_from_directory(app.config["UPLOAD_DIR"],
+                                   os.path.basename(story["document_thumbnail"]),
+                                   mimetype="image/png")
+
+    @app.route("/65th-anniversary/history/photos")
+    def anniversary_history_photos():
+        return anniversary_history_photos_page(False)
+
+    @app.route("/65th-anniversary/history/photos/import")
+    @need_anniversary_area("photos")
+    def anniversary_history_photos_import_page():
+        return anniversary_history_photos_page(True)
+
+    def icloud_sync_status(recover_stale=True):
+        conn = db()
+        row = conn.execute("""SELECT v FROM meta
+            WHERE k='anniversary_icloud_sync_status'""").fetchone()
+        try:
+            status = json.loads(row["v"]) if row else {"state": "idle"}
+        except (TypeError, ValueError):
+            status = {"state": "idle"}
+        if not recover_stale or status.get("state") not in {"queued", "running"}:
+            return status
+        try:
+            updated = datetime.fromisoformat(status.get("updated") or status["started"])
+            age = (datetime.utcnow() - updated).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            age = float("inf")
+        timeout = (app.config["ICLOUD_SYNC_QUEUED_TIMEOUT"]
+                   if status.get("state") == "queued"
+                   else app.config["ICLOUD_SYNC_RUNNING_TIMEOUT"])
+        if age <= timeout:
+            return status
+        previous_state = status.get("state")
+        status.update({
+            "state": "error",
+            "finished": datetime.utcnow().isoformat(timespec="seconds"),
+            "message": ("The background import did not start. Please try again."
+                        if previous_state == "queued" else
+                        "The background import stopped reporting progress. Please try again."),
+        })
+        conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+            ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps(status),))
+        conn.commit()
+        return status
+
+    def icloud_sync_python():
+        candidates = [
+            app.config.get("ICLOUD_SYNC_PYTHON"),
+            os.path.join(os.environ.get("VIRTUAL_ENV", ""), "bin", "python"),
+            os.path.join(sys.prefix, "bin", "python"),
+            sys.executable,
+            shutil.which("python3"),
+        ]
+        for candidate in candidates:
+            if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                if os.path.basename(candidate).lower().startswith("python"):
+                    return candidate
+        raise OSError("Could not find the Python interpreter for the iCloud import worker.")
+
+    def anniversary_history_photos_page(manage):
+        conn = db()
+        q = request.args.get("q", "").strip()[:200]
+        section = request.args.get("section", "").strip()
+        sort = request.args.get("sort", "recent" if manage else "display")
+        sort_orders = {
+            "display": "p.published DESC, p.position, p.photo_date, p.id",
+            "date_desc": """p.published DESC,
+                CASE WHEN COALESCE(p.photo_date,'')='' THEN 1 ELSE 0 END,
+                p.photo_date DESC, p.id DESC""",
+            "date_asc": """p.published DESC,
+                CASE WHEN COALESCE(p.photo_date,'')='' THEN 1 ELSE 0 END,
+                p.photo_date, p.id""",
+            "recent": "p.published DESC, p.created DESC, p.id DESC",
+            "category": """p.published DESC,
+                CASE WHEN COALESCE(section_names,'')='' THEN 1 ELSE 0 END,
+                section_names COLLATE NOCASE, p.photo_date, p.id""",
+            "title": "p.published DESC, p.title COLLATE NOCASE, p.photo_date, p.id",
+        }
+        if manage:
+            sort_orders.update({
+                "date_desc": """CASE WHEN COALESCE(p.photo_date,'')='' THEN 1 ELSE 0 END,
+                    p.photo_date DESC, p.id DESC""",
+                "date_asc": """CASE WHEN COALESCE(p.photo_date,'')='' THEN 1 ELSE 0 END,
+                    p.photo_date, p.id""",
+                "recent": "p.created DESC, p.id DESC",
+                "category": """CASE WHEN COALESCE(section_names,'')='' THEN 1 ELSE 0 END,
+                    section_names COLLATE NOCASE, p.photo_date, p.id""",
+                "title": "p.title COLLATE NOCASE, p.photo_date, p.id",
+            })
+        if sort not in sort_orders:
+            sort = "display"
+        favorites_only = request.args.get("favorites") == "1"
+        uid = g.user["id"] if g.user else -1
+        where = ["p.published=1"]
+        args = []
+        if manage:
+            if g.user["role"] == "admin":
+                where = ["1=1"]
+            else:
+                where = ["(p.published=1 OR p.uploaded_by=?)"]
+                args.append(g.user["username"])
+        if q:
+            where.append("(p.title LIKE ? OR p.alt LIKE ? OR p.caption LIKE ? OR p.source LIKE ?)")
+            args.extend([f"%{q}%"] * 4)
+        if section.isdigit():
+            where.append("""EXISTS(SELECT 1 FROM anniversary_history_photo_sections ps
+                WHERE ps.photo_id=p.id AND ps.section_id=?)""")
+            args.append(int(section))
+        elif section == "none":
+            where.append("""NOT EXISTS(SELECT 1 FROM anniversary_history_photo_sections ps
+                WHERE ps.photo_id=p.id)""")
+        if favorites_only:
+            if not g.user:
+                where.append("0=1")
+            else:
+                where.append("""EXISTS(SELECT 1 FROM anniversary_history_favorites f
+                    WHERE f.user_id=? AND f.photo_id=p.id)""")
+                args.append(uid)
+        photos = conn.execute("""SELECT p.*,
+            (SELECT GROUP_CONCAT(s.name, ', ')
+             FROM anniversary_history_photo_sections ps
+             JOIN anniversary_history_sections s ON s.id=ps.section_id
+             WHERE ps.photo_id=p.id) AS section_names,
+            (SELECT GROUP_CONCAT(ps.section_id)
+             FROM anniversary_history_photo_sections ps
+             WHERE ps.photo_id=p.id) AS section_ids,
+            EXISTS(SELECT 1 FROM anniversary_history_favorites f
+                WHERE f.user_id=? AND f.photo_id=p.id) AS favorite
+            FROM anniversary_history_photos p
+            WHERE """ + " AND ".join(where) + """
+            ORDER BY """ + sort_orders[sort], [uid] + args).fetchall()
+        sections = conn.execute("""SELECT s.*,
+            (SELECT COUNT(*) FROM anniversary_history_photo_sections ps
+             JOIN anniversary_history_photos p ON p.id=ps.photo_id
+             WHERE ps.section_id=s.id AND (p.published=1 OR ?=1)) AS photo_count
+            FROM anniversary_history_sections s
+            WHERE s.active=1 OR ?=1 ORDER BY s.position, s.name, s.id""",
+                                (1 if manage and g.user and g.user["role"] == "admin" else 0,
+                                 1 if g.user and g.user["role"] == "admin" else 0)).fetchall()
+        current_icloud_sync_status = icloud_sync_status()
+        return render_template("anniversary_history_photos.html", photos=photos, sections=sections,
+                               q=q, section=section, sort=sort, favorites_only=favorites_only,
+                               manage=manage,
+                               icloud_sync_status=current_icloud_sync_status,
+                               icloud_album=(conn.execute("""SELECT v FROM meta
+                                   WHERE k='anniversary_icloud_album'""").fetchone() or {"v": ""})["v"])
+
+    @app.route("/65th-anniversary/history/photos/<int:photo_id>")
+    def anniversary_history_photo(photo_id):
+        photo = db().execute("SELECT * FROM anniversary_history_photos WHERE id=?",
+                             (photo_id,)).fetchone()
+        may_preview = bool(g.user and (g.user["role"] == "admin" or
+                                      (can_contribute_history("photos") and photo and
+                                       photo["uploaded_by"] == g.user["username"])))
+        if not photo or (not photo["published"] and not may_preview):
+            abort(404)
+        download = request.args.get("download") == "1"
+        extension = os.path.splitext(photo["filename"])[1].lower()
+        download_name = (secure_filename(photo["title"]) or f"historical-photo-{photo_id}") + extension
+        return send_from_directory(
+            app.config["UPLOAD_DIR"], os.path.basename(photo["filename"]),
+            as_attachment=download, download_name=download_name if download else None)
+
+    @app.route("/65th-anniversary/history/photos/upload", methods=["POST"])
+    @need_anniversary_area("photos")
+    def anniversary_history_photo_upload():
+        conn = db()
+        files = [f for f in request.files.getlist("history_photos") if f and f.filename]
+        source = request.form.get("source", "").strip()[:500]
+        section_id = request.form.get("section_id", "")
+        section_id = int(section_id) if section_id.isdigit() and conn.execute(
+            "SELECT 1 FROM anniversary_history_sections WHERE id=? AND active=1",
+            (int(section_id),)).fetchone() else None
+        added, skipped = 0, []
+        position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+            FROM anniversary_history_photos""").fetchone()[0]
+        for f in files[:100]:
+            saved = save_anniversary_history_photo(f)
+            if not saved:
+                skipped.append(f.filename)
+                continue
+            filename, title = saved
+            conn.execute("""INSERT INTO anniversary_history_photos
+                (filename,title,source,section_id,published,position,uploaded_by,created)
+                VALUES(?,?,?,?,0,?,?,?)""",
+                         (filename, title[:160], source, section_id, position, g.user["username"],
+                          datetime.utcnow().isoformat(timespec="seconds")))
+            photo_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            if section_id:
+                conn.execute("""INSERT INTO anniversary_history_photo_sections(photo_id,section_id)
+                    VALUES(?,?)""", (photo_id, section_id))
+            position += 1
+            added += 1
+        conn.commit()
+        if added:
+            flash(f"Submitted {added} historical photo{'s' if added != 1 else ''} "
+                  "as private drafts for review.", "ok")
+        else:
+            flash("No photos were added. Use JPG, PNG, GIF, WebP, or TIFF images.", "error")
+        if skipped:
+            flash("Skipped files that could not be read as images: " + ", ".join(skipped[:10]), "error")
+        return redirect(url_for("anniversary_history_photos_import_page"))
+
+    @app.route("/65th-anniversary/history/photos/icloud-sync", methods=["POST"])
+    @need("admin")
+    def anniversary_history_icloud_sync():
+        album_url = request.form.get("album_url", "").strip()[:1000]
+        try:
+            limit = max(1, min(250, int(request.form.get("limit", 100))))
+        except ValueError:
+            limit = 100
+        if not icloud_album_token(album_url):
+            flash("Enter a valid public iCloud Shared Album link.", "error")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        conn = db()
+        conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_album',?)
+            ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (album_url,))
+        conn.commit()
+        if not app.config["ICLOUD_SYNC_INLINE"]:
+            conn.execute("BEGIN IMMEDIATE")
+            status = icloud_sync_status()
+            if status.get("state") in {"queued", "running"}:
+                conn.commit()
+                flash("An iCloud import is already running. Its status appears below.", "error")
+                return redirect(url_for("anniversary_history_photos_import_page"))
+            job_id = uuid.uuid4().hex
+            started = datetime.utcnow().isoformat(timespec="seconds")
+            queued = {
+                "state": "queued", "job_id": job_id,
+                "started": started, "updated": started,
+                "limit": limit,
+                "include_unorganized": bool(request.form.get("include_unorganized")),
+            }
+            conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+                ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps(queued),))
+            conn.commit()
+            environment = os.environ.copy()
+            environment.update({
+                "BULLETIN_DB": app.config["DATABASE"],
+                "BULLETIN_UPLOADS": app.config["UPLOAD_DIR"],
+                "PYTHONUNBUFFERED": "1",
+            })
+            log_path = os.path.join(app.config["UPLOAD_DIR"], "icloud-history-sync.log")
+            try:
+                command = [
+                    icloud_sync_python(), "-m", "flask", "--app", "bulletin_designer.app",
+                    "sync-icloud-history", "--job-id", job_id, "--limit", str(limit),
+                ]
+                if queued["include_unorganized"]:
+                    command.append("--include-unorganized")
+                with open(log_path, "ab") as log_file:
+                    process = subprocess.Popen(
+                        command, cwd=os.path.dirname(app.root_path), env=environment,
+                        stdin=subprocess.DEVNULL, stdout=log_file, stderr=subprocess.STDOUT,
+                        start_new_session=True, close_fds=True)
+                try:
+                    return_code = process.wait(timeout=app.config["ICLOUD_SYNC_STARTUP_TIMEOUT"])
+                except subprocess.TimeoutExpired:
+                    return_code = None
+            except OSError as exc:
+                app.logger.exception("Could not start iCloud background import")
+                failed = {
+                    **queued, "state": "error", "message": str(exc),
+                    "finished": datetime.utcnow().isoformat(timespec="seconds"),
+                }
+                conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+                    ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps(failed),))
+                conn.commit()
+                flash("The iCloud import could not be started.", "error")
+            else:
+                current = icloud_sync_status(False)
+                if (return_code is not None and current.get("job_id") == job_id and
+                        current.get("state") == "queued"):
+                    current.update({
+                        "state": "error",
+                        "finished": datetime.utcnow().isoformat(timespec="seconds"),
+                        "message": (f"The background import exited before starting "
+                                    f"(status {return_code}). Check {log_path}."),
+                    })
+                    conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+                        ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps(current),))
+                    conn.commit()
+                    flash("The iCloud import worker exited before it started. "
+                          "Check the import log and try again.", "error")
+                else:
+                    flash(f"iCloud import started in the background for up to {limit} new photos. "
+                          "You can leave this page while it runs.", "ok")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        try:
+            result = sync_icloud_history_photos(
+                album_url, limit=limit,
+                include_unorganized=bool(request.form.get("include_unorganized")))
+        except (OSError, ValueError, HTTPError) as exc:
+            app.logger.exception("iCloud Shared Album sync failed")
+            flash(f"The iCloud album could not be synchronized: {exc}", "error")
+        else:
+            flash(f"iCloud sync added {result['added']} new private photo "
+                  f"draft{'s' if result['added'] != 1 else ''}; "
+                  f"{result['existing']} were already imported and "
+                  f"{result['unmatched']} did not match a selected category.", "ok")
+        return redirect(url_for("anniversary_history_photos_import_page"))
+
+    @app.route("/65th-anniversary/history/photos/icloud-status")
+    @need("admin")
+    def anniversary_history_icloud_status():
+        return jsonify(icloud_sync_status())
+
+    @app.route("/65th-anniversary/history/photos/<int:photo_id>/save", methods=["POST"])
+    @need_anniversary_area("photos")
+    def anniversary_history_photo_save(photo_id):
+        conn = db()
+        photo = conn.execute("SELECT * FROM anniversary_history_photos WHERE id=?", (photo_id,)).fetchone() or abort(404)
+        is_admin = g.user["role"] == "admin"
+        if not is_admin and (photo["published"] or photo["uploaded_by"] != g.user["username"]):
+            abort(403)
+        title = request.form.get("title", "").strip()[:160]
+        alt = request.form.get("alt", "").strip()[:500]
+        caption = request.form.get("caption", "").strip()[:2000]
+        source = request.form.get("source", "").strip()[:500]
+        photo_date = request.form.get("photo_date", "").strip()
+        if photo_date:
+            try:
+                photo_date = date.fromisoformat(photo_date).isoformat()
+            except ValueError:
+                flash("Enter a valid photo date.", "error")
+                return redirect(url_for("anniversary_history_photos_import_page"))
+        section_ids = []
+        for raw_section in request.form.getlist("section_ids"):
+            if raw_section.isdigit() and conn.execute(
+                    "SELECT 1 FROM anniversary_history_sections WHERE id=? AND active=1",
+                    (int(raw_section),)).fetchone():
+                section_ids.append(int(raw_section))
+        new_category = " ".join(request.form.get("new_category", "").split())[:80]
+        if is_admin and new_category:
+            position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+                FROM anniversary_history_sections""").fetchone()[0]
+            inserted = conn.execute("""INSERT OR IGNORE INTO anniversary_history_sections
+                (name,description,active,position) VALUES(?,'',1,?)""",
+                                    (new_category, position))
+            new_row = conn.execute("""SELECT id FROM anniversary_history_sections
+                WHERE name=?""", (new_category,)).fetchone()
+            if new_row:
+                section_ids.append(new_row["id"])
+                if inserted.rowcount:
+                    assign_imported_photos_to_category(new_row["id"], new_category)
+        section_ids = list(dict.fromkeys(section_ids))
+        section_id = section_ids[0] if section_ids else None
+        published = 1 if is_admin and request.form.get("published") else 0
+        if published and (not title or not alt):
+            flash("Published photos need a title and alternative text.", "error")
+        else:
+            try:
+                position = int(request.form.get("position", photo["position"])) if is_admin else photo["position"]
+            except ValueError:
+                position = photo["position"]
+            conn.execute("""UPDATE anniversary_history_photos
+                SET title=?,alt=?,caption=?,photo_date=?,source=?,section_id=?,
+                    published=?,position=? WHERE id=?""",
+                         (title, alt, caption, photo_date, source, section_id,
+                          published, position, photo_id))
+            conn.execute("DELETE FROM anniversary_history_photo_sections WHERE photo_id=?",
+                         (photo_id,))
+            conn.executemany("""INSERT INTO anniversary_history_photo_sections(photo_id,section_id)
+                VALUES(?,?)""", ((photo_id, item) for item in section_ids))
+            conn.commit()
+            flash("Historical photo saved.", "ok")
+        return redirect(url_for("anniversary_history_photos_import_page"))
+
+    @app.route("/65th-anniversary/history/photos/<int:photo_id>/delete", methods=["POST"])
+    @need("admin")
+    def anniversary_history_photo_delete(photo_id):
+        conn = db()
+        photo = conn.execute("SELECT * FROM anniversary_history_photos WHERE id=?", (photo_id,)).fetchone() or abort(404)
+        path = os.path.join(app.config["UPLOAD_DIR"], os.path.basename(photo["filename"]))
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            flash("The photo file could not be removed from storage. Please try again.", "error")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        conn.execute("DELETE FROM anniversary_history_favorites WHERE photo_id=?", (photo_id,))
+        conn.execute("DELETE FROM anniversary_history_photo_sections WHERE photo_id=?", (photo_id,))
+        conn.execute("DELETE FROM anniversary_history_photos WHERE id=?", (photo_id,))
+        conn.commit()
+        flash("Historical photo deleted.", "ok")
+        return redirect(url_for("anniversary_history_photos_import_page"))
+
+    @app.route("/65th-anniversary/history/photos/publish-selected", methods=["POST"])
+    @need("admin")
+    def anniversary_history_photos_publish_selected():
+        photo_ids = list(dict.fromkeys(
+            int(value) for value in request.form.getlist("photo_ids")
+            if value.isdigit()
+        ))[:500]
+        if not photo_ids:
+            flash("Select at least one unpublished photo.", "error")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        placeholders = ",".join("?" for _ in photo_ids)
+        conn = db()
+        photos = conn.execute(f"""SELECT id,title,alt,caption
+            FROM anniversary_history_photos
+            WHERE published=0 AND id IN ({placeholders})""", photo_ids).fetchall()
+        if not photos:
+            flash("The selected photos were already published or no longer exist.", "error")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        filled_alt = 0
+        for photo in photos:
+            alt = photo["alt"].strip()
+            if not alt:
+                alt = (photo["caption"].strip() or photo["title"].strip())[:500]
+                filled_alt += bool(alt)
+            conn.execute("""UPDATE anniversary_history_photos
+                SET alt=?,published=1 WHERE id=?""", (alt, photo["id"]))
+        conn.commit()
+        message = f"Published {len(photos)} selected photo{'s' if len(photos) != 1 else ''}."
+        if filled_alt:
+            message += (f" Alternative text was filled from the caption or title for "
+                        f"{filled_alt} photo{'s' if filled_alt != 1 else ''}.")
+        flash(message, "ok")
+        return redirect(url_for("anniversary_history_photos_import_page"))
+
+    @app.route("/65th-anniversary/history/photos/delete-selected", methods=["POST"])
+    @need("admin")
+    def anniversary_history_photos_delete_selected():
+        photo_ids = list(dict.fromkeys(
+            int(value) for value in request.form.getlist("photo_ids")
+            if value.isdigit()
+        ))[:500]
+        if not photo_ids:
+            flash("Select at least one photo to delete.", "error")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        placeholders = ",".join("?" for _ in photo_ids)
+        conn = db()
+        photos = conn.execute(f"""SELECT id,filename FROM anniversary_history_photos
+            WHERE id IN ({placeholders})""", photo_ids).fetchall()
+        deleted_ids = []
+        failed = 0
+        for photo in photos:
+            path = os.path.join(app.config["UPLOAD_DIR"], os.path.basename(photo["filename"]))
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                app.logger.exception("Could not remove selected historical photo %s", photo["id"])
+                failed += 1
+                continue
+            deleted_ids.append(photo["id"])
+        if deleted_ids:
+            deleted_placeholders = ",".join("?" for _ in deleted_ids)
+            conn.execute(f"""DELETE FROM anniversary_history_favorites
+                WHERE photo_id IN ({deleted_placeholders})""", deleted_ids)
+            conn.execute(f"""DELETE FROM anniversary_history_photo_sections
+                WHERE photo_id IN ({deleted_placeholders})""", deleted_ids)
+            conn.execute(f"""DELETE FROM anniversary_history_photos
+                WHERE id IN ({deleted_placeholders})""", deleted_ids)
+            conn.commit()
+        if deleted_ids:
+            flash(f"Deleted {len(deleted_ids)} selected photo"
+                  f"{'s' if len(deleted_ids) != 1 else ''}.", "ok")
+        if failed:
+            flash(f"{failed} selected photo{'s' if failed != 1 else ''} could not be "
+                  "removed from storage and were not deleted.", "error")
+        if not photos:
+            flash("The selected photos no longer exist.", "error")
+        return redirect(url_for("anniversary_history_photos_import_page"))
+
+    @app.route("/65th-anniversary/history/photos/download-selected", methods=["POST"])
+    @need("admin")
+    def anniversary_history_photos_download_selected():
+        photo_ids = list(dict.fromkeys(
+            int(value) for value in request.form.getlist("photo_ids")
+            if value.isdigit()
+        ))[:500]
+        if not photo_ids:
+            flash("Select at least one photo to download.", "error")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        placeholders = ",".join("?" for _ in photo_ids)
+        photos = db().execute(f"""SELECT id,filename,title
+            FROM anniversary_history_photos
+            WHERE id IN ({placeholders}) ORDER BY position,id""", photo_ids).fetchall()
+        archive = io.BytesIO()
+        added = 0
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
+            for photo in photos:
+                path = os.path.join(app.config["UPLOAD_DIR"], os.path.basename(photo["filename"]))
+                if not os.path.isfile(path):
+                    continue
+                extension = os.path.splitext(photo["filename"])[1].lower()
+                title = secure_filename(photo["title"]) or "historical-photo"
+                output.write(path, f"{photo['id']}-{title}{extension}")
+                added += 1
+        if not added:
+            flash("None of the selected photo files could be found.", "error")
+            return redirect(url_for("anniversary_history_photos_import_page"))
+        archive.seek(0)
+        return send_file(
+            archive, mimetype="application/zip", as_attachment=True,
+            download_name=f"anniversary-photos-{date.today().isoformat()}.zip")
+
+    @app.route("/65th-anniversary/history/photos/<int:photo_id>/favorite", methods=["POST"])
+    @need_anniversary_area("photos")
+    def anniversary_history_photo_favorite(photo_id):
+        conn = db()
+        if not conn.execute("SELECT 1 FROM anniversary_history_photos WHERE id=? AND published=1",
+                            (photo_id,)).fetchone():
+            abort(404)
+        exists = conn.execute("""SELECT 1 FROM anniversary_history_favorites
+            WHERE user_id=? AND photo_id=?""", (g.user["id"], photo_id)).fetchone()
+        if exists:
+            conn.execute("DELETE FROM anniversary_history_favorites WHERE user_id=? AND photo_id=?",
+                         (g.user["id"], photo_id))
+        else:
+            conn.execute("INSERT INTO anniversary_history_favorites(user_id,photo_id) VALUES(?,?)",
+                         (g.user["id"], photo_id))
+        conn.commit()
+        back = request.form.get("back", "")
+        return redirect(back if back.startswith("/65th-anniversary/history/photos")
+                        else url_for("anniversary_history_photos"))
+
+    @app.route("/65th-anniversary/history/sections", methods=["POST"])
+    @need("admin")
+    def anniversary_history_sections():
+        conn = db()
+        action = request.form.get("action")
+        if action == "add":
+            name = " ".join(request.form.get("name", "").split())[:80]
+            if name:
+                position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+                    FROM anniversary_history_sections""").fetchone()[0]
+                try:
+                    cursor = conn.execute("""INSERT INTO anniversary_history_sections(name,position)
+                        VALUES(?,?)""", (name, position))
+                    assigned = assign_imported_photos_to_category(cursor.lastrowid, name)
+                    flash(f"{name} was created. Assigned {assigned} existing imported "
+                          f"photo{'s' if assigned != 1 else ''} whose title or caption matched.",
+                          "ok")
+                except sqlite3.IntegrityError:
+                    flash("A photo section with that name already exists.", "error")
+        elif action in ("save", "remove"):
+            section_id = int(request.form.get("section_id", 0))
+            section_row = conn.execute("SELECT * FROM anniversary_history_sections WHERE id=?",
+                                       (section_id,)).fetchone() or abort(404)
+            if action == "remove":
+                conn.execute("""DELETE FROM anniversary_history_photo_sections
+                    WHERE section_id=?""", (section_id,))
+                conn.execute("UPDATE anniversary_history_photos SET section_id=NULL WHERE section_id=?",
+                             (section_id,))
+                conn.execute("DELETE FROM anniversary_history_sections WHERE id=?", (section_id,))
+                flash(f"{section_row['name']} was removed; its photos remain in the gallery.", "ok")
+            else:
+                name = " ".join(request.form.get("name", "").split())[:80]
+                try:
+                    position = int(request.form.get("position", section_row["position"]))
+                except ValueError:
+                    position = section_row["position"]
+                if name:
+                    try:
+                        conn.execute("""UPDATE anniversary_history_sections
+                            SET name=?,description=?,active=?,position=? WHERE id=?""",
+                                     (name, request.form.get("description", "").strip()[:500],
+                                      1 if request.form.get("active") else 0, position, section_id))
+                    except sqlite3.IntegrityError:
+                        flash("A photo section with that name already exists.", "error")
+        else:
+            abort(400)
+        conn.commit()
+        return redirect(url_for("anniversary_history_photos_import_page"))
+
+    @app.route("/65th-anniversary/history/stories/add", methods=["POST"])
+    @need_anniversary_area("stories")
+    def anniversary_history_story_add():
+        conn = db()
+        title = request.form.get("title", "").strip()[:200]
+        body = request.form.get("body", "").strip()[:200000]
+        story_date = request.form.get("story_date", "").strip()
+        if story_date:
+            try:
+                story_date = date.fromisoformat(story_date).isoformat()
+            except ValueError:
+                flash("Enter a valid story date.", "error")
+                return redirect(url_for("anniversary_history_stories_import_page"))
+        if not title or not body:
+            flash("Enter a story title and story text.", "error")
+        else:
+            position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+                FROM anniversary_history_stories""").fetchone()[0]
+            conn.execute("""INSERT INTO anniversary_history_stories
+                (title,body,story_date,source,imported_from,published,position,uploaded_by,created)
+                VALUES(?,?,?,?,?,0,?,?,?)""",
+                         (title, body, story_date, request.form.get("source", "").strip()[:500],
+                          "", position, g.user["username"],
+                          datetime.utcnow().isoformat(timespec="seconds")))
+            conn.commit()
+            flash("Your story was submitted as a private draft for review.", "ok")
+        return redirect(url_for("anniversary_history_stories_import_page"))
+
+    @app.route("/65th-anniversary/history/stories/import", methods=["POST"])
+    @need_anniversary_area("stories")
+    def anniversary_history_story_import():
+        conn = db()
+        document = request.files.get("story_document")
+        if not document or not document.filename:
+            flash("Choose a PDF or Word document.", "error")
+        else:
+            from pypdf.errors import PyPdfError
+            try:
+                title, body, original_name, stored_name, mimetype, thumbnail = anniversary_story_document(document)
+            except (ImportError, ValueError, OSError, EOFError, RuntimeError, zipfile.BadZipFile, KeyError,
+                    ElementTree.ParseError, subprocess.SubprocessError, PyPdfError):
+                flash("The document could not be read. Use a text-based PDF or a valid Word "
+                      "document; scanned pages need OCR before upload.", "error")
+            else:
+                try:
+                    position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+                        FROM anniversary_history_stories""").fetchone()[0]
+                    conn.execute("""INSERT INTO anniversary_history_stories
+                        (title,body,source,imported_from,document_filename,document_mimetype,document_thumbnail,
+                         published,position,uploaded_by,created)
+                        VALUES(?,?,?,?,?,?,?,0,?,?,?)""",
+                                 (title[:200], body, request.form.get("source", "").strip()[:500],
+                                  original_name, stored_name, mimetype, thumbnail, position, g.user["username"],
+                                  datetime.utcnow().isoformat(timespec="seconds")))
+                    conn.commit()
+                except Exception:
+                    try:
+                        os.remove(os.path.join(app.config["UPLOAD_DIR"], stored_name))
+                    except OSError:
+                        pass
+                    if thumbnail:
+                        try:
+                            os.remove(os.path.join(app.config["UPLOAD_DIR"], thumbnail))
+                        except OSError:
+                            pass
+                    raise
+                flash("The original document and searchable text were imported as a private draft "
+                      "for review.", "ok")
+        return redirect(url_for("anniversary_history_stories_import_page"))
+
+    @app.route("/65th-anniversary/history/stories/<int:story_id>/save", methods=["POST"])
+    @need_anniversary_area("stories")
+    def anniversary_history_story_save(story_id):
+        conn = db()
+        story = conn.execute("SELECT * FROM anniversary_history_stories WHERE id=?", (story_id,)).fetchone() or abort(404)
+        is_admin = g.user["role"] == "admin"
+        if not is_admin and (story["published"] or story["uploaded_by"] != g.user["username"]):
+            abort(403)
+        title = request.form.get("title", "").strip()[:200]
+        body = request.form.get("body", "").strip()[:200000]
+        story_date = request.form.get("story_date", "").strip()
+        if story_date:
+            try:
+                story_date = date.fromisoformat(story_date).isoformat()
+            except ValueError:
+                flash("Enter a valid story date.", "error")
+                return redirect(url_for("anniversary_history_stories_import_page"))
+        if not title or not body:
+            flash("Each story needs a title and story text.", "error")
+        else:
+            try:
+                position = int(request.form.get("position", story["position"])) if is_admin else story["position"]
+            except ValueError:
+                position = story["position"]
+            conn.execute("""UPDATE anniversary_history_stories
+                SET title=?,body=?,story_date=?,source=?,published=?,position=? WHERE id=?""",
+                         (title, body, story_date, request.form.get("source", "").strip()[:500],
+                          1 if is_admin and request.form.get("published") else 0, position, story_id))
+            conn.commit()
+            flash("Historical story saved.", "ok")
+        return redirect(url_for("anniversary_history_stories_import_page"))
+
+    @app.route("/65th-anniversary/history/stories/<int:story_id>/delete", methods=["POST"])
+    @need("admin")
+    def anniversary_history_story_delete(story_id):
+        conn = db()
+        story = conn.execute("SELECT * FROM anniversary_history_stories WHERE id=?",
+                             (story_id,)).fetchone() or abort(404)
+        if story["document_filename"]:
+            for filename in (story["document_filename"], story["document_thumbnail"]):
+                if not filename:
+                    continue
+                try:
+                    os.remove(os.path.join(app.config["UPLOAD_DIR"], os.path.basename(filename)))
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    flash("The original document files could not be removed from storage. Please "
+                          "try again.", "error")
+                    return redirect(url_for("anniversary_history_stories_import_page"))
+        conn.execute("DELETE FROM anniversary_history_stories WHERE id=?", (story_id,))
+        conn.commit()
+        flash("Historical story deleted.", "ok")
+        return redirect(url_for("anniversary_history_stories_import_page"))
 
     @app.route("/65th-anniversary/teams")
     def anniversary_teams():
@@ -2550,7 +3616,7 @@ def create_app(config=None):
                                ideas_by_ministry=ideas_by_ministry)
 
     @app.route("/65th-anniversary/ministries/ideas", methods=["POST"])
-    @need()
+    @need_anniversary_area("ministries")
     def anniversary_ministry_idea():
         conn = db()
         try:
@@ -2684,7 +3750,7 @@ def create_app(config=None):
         return send_from_directory(app.config["UPLOAD_DIR"], os.path.basename(concept["image"]))
 
     @app.route("/65th-anniversary/vote", methods=["POST"])
-    @need()
+    @need_logo_vote
     def anniversary_vote():
         conn = db()
         active = {r["id"] for r in conn.execute(
@@ -2710,37 +3776,36 @@ def create_app(config=None):
     @app.route("/65th-anniversary/events/<int:event_id>/rsvp", methods=["POST"])
     def anniversary_rsvp(event_id):
         conn = db()
-
-        def normalized_phone(value):
-            digits = re.sub(r"\D", "", value or "")
-            return digits[-10:] if len(digits) >= 10 else digits
+        event = conn.execute("""SELECT * FROM anniversary_events
+            WHERE id=? AND published=1""", (event_id,)).fetchone()
+        if not event:
+            abort(404)
+        event = dict(event)
+        event["rsvp_phase"] = effective_anniversary_rsvp_phase(event)
+        if not event["rsvp_open"]:
+            flash("RSVPs are not open for this event.", "error")
+            return redirect(anniversary_rsvp_url(event_id))
+        if event["rsvp_phase"] == "closed":
+            flash("Registration has not opened for this event yet.", "error")
+            return redirect(anniversary_rsvp_url(event_id))
 
         name = request.form.get("name", "").strip()
         email = request.form.get("email", "").strip().lower()[:200]
-        phone = normalized_phone(request.form.get("phone", "").strip())[:20]
+        phone = normalized_anniversary_phone(request.form.get("phone", "").strip())[:20]
         legacy_contact = request.form.get("contact", "").strip()
         if not email and not phone and legacy_contact:
             if "@" in legacy_contact:
                 email = legacy_contact.lower()[:200]
             else:
-                phone = normalized_phone(legacy_contact)[:20]
+                phone = normalized_anniversary_phone(legacy_contact)[:20]
         contact = " / ".join(part for part in (email, phone) if part)
         notes = request.form.get("notes", "").strip()
         raw_count = request.form.get("party_count", "").strip()
-        attendee_names = [line.strip() for line in request.form.get("attendee_names", "").splitlines()
-                          if line.strip()]
-        requested_type = request.form.get("registrant_type", "").strip()
-        verified_household_id = (session.get("anniversary_verified_families") or {}).get(
-            str(event_id))
-        family_member_ids = []
-        for value in request.form.getlist("family_members"):
-            try:
-                family_member_ids.append(int(value))
-            except ValueError:
-                pass
-        family_selection = bool(verified_household_id)
-        family_has_members = False
-        selected_family_members = []
+        phase = event["rsvp_phase"] if event["rsvp_phase"] in (
+            "ministry", "registered", "registered_all", "registered_guests", "public"
+        ) else "public"
+        parishioner = None
+        selected_members = []
         errors = []
         if family_selection:
             household = anniversary_parishioner_with_priority(conn, verified_household_id)
@@ -2781,177 +3846,94 @@ def create_app(config=None):
                         raw_count = str(party_count)
         if len(name) < 2 or len(name) > 120:
             errors.append("Enter your name (2 to 120 characters).")
-        if not email and len(phone) < 7:
+        if phase == "public" and not email and len(phone) < 7:
             errors.append("Enter a valid email address or phone number where we can reach you.")
         elif email and ("@" not in email or len(email) < 5):
             errors.append("Enter a valid email address.")
-        try:
-            party_count = int(raw_count)
-        except ValueError:
-            party_count = 0
-        if party_count < 1 or party_count > 999:
-            errors.append("Enter the number attending, including you.")
+        if phase != "public":
+            household_id = (session.get("anniversary_verified_families") or {}).get(str(event_id))
+            parishioner = (conn.execute("""SELECT * FROM anniversary_parishioners
+                WHERE id=?""", (household_id,)).fetchone() if household_id else None)
+            if parishioner and not anniversary_household_phase_eligible(
+                    conn, parishioner["id"], phase):
+                parishioner = None
+            if not parishioner:
+                errors.append("Find your active parish family before submitting this priority RSVP.")
+            else:
+                email = email or parishioner["email"]
+                phone = phone or parishioner["phone"]
+                contact = " / ".join(part for part in (email, phone) if part)
+                if not email and len(phone) < 7:
+                    errors.append("Enter a current email address or phone number where the parish can reach you.")
+                has_member_records = conn.execute("""SELECT 1 FROM anniversary_family_members
+                    WHERE parishioner_id=? LIMIT 1""", (parishioner["id"],)).fetchone()
+                member_ids = []
+                for value in request.form.getlist("family_members"):
+                    try:
+                        member_ids.append(int(value))
+                    except ValueError:
+                        pass
+                if has_member_records and member_ids:
+                    placeholders = ",".join("?" * len(member_ids))
+                    active_member_filter = ("AND active=1"
+                                            if phase in ("ministry", "registered") else "")
+                    selected_members = conn.execute(f"""SELECT * FROM anniversary_family_members
+                        WHERE parishioner_id=? AND registered=1 {active_member_filter}
+                        AND id IN ({placeholders}) ORDER BY last_name, first_name, id""",
+                                                    [parishioner["id"], *member_ids]).fetchall()
+                if has_member_records and (not selected_members or len(selected_members) != len(set(member_ids))):
+                    errors.append("Select at least one eligible registered family member who will attend.")
+                if not has_member_records:
+                    try:
+                        family_count = int(request.form.get("family_count", "0"))
+                    except ValueError:
+                        family_count = 0
+                    if family_count < 1 or family_count > 50:
+                        errors.append("Enter the number of registered family members attending.")
+                        family_count = 0
+                else:
+                    family_count = len(selected_members)
+            if phase == "registered_guests":
+                try:
+                    guest_count = int(request.form.get("guest_count", "0"))
+                except ValueError:
+                    guest_count = -1
+                if guest_count < 0 or guest_count > 999:
+                    errors.append("Enter a valid number of extended family members or friends.")
+                    guest_count = 0
+            else:
+                guest_count = 0
+            party_count = family_count + guest_count
+        else:
+            try:
+                party_count = int(raw_count)
+            except ValueError:
+                party_count = 0
+            if party_count < 1 or party_count > 999:
+                errors.append("Enter the number attending, including you.")
+        if parishioner and conn.execute("""SELECT 1 FROM anniversary_rsvps
+                WHERE event_id=? AND parishioner_id=?""", (event_id, parishioner["id"])).fetchone():
+            errors.append("This parish household already has an RSVP for this event. Contact the parish office to make a change.")
         if len(notes) > 2000:
             errors.append("Notes must be 2,000 characters or fewer.")
         if errors:
             for message in errors:
                 flash(message, "error")
-            return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
+            return redirect(anniversary_rsvp_url(event_id))
 
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            event = conn.execute("""SELECT * FROM anniversary_events
-                WHERE id=? AND published=1""", (event_id,)).fetchone()
-            if not event:
-                conn.rollback()
-                abort(404)
-            status = anniversary_event_status(conn, event)
-            if not status["accepting_submissions"]:
-                errors.append("Anniversary registration opens December 28, 2026 for registered parishioners.")
-
-            parishioner = (anniversary_parishioner_with_priority(
-                conn, verified_household_id) if verified_household_id else None)
-            if not parishioner and (email or len(phone) >= 7):
-                conditions, values = [], []
-                if email:
-                    conditions.append("(p.email=? OR (s.active=1 AND s.email=?))")
-                    values.extend((email, email))
-                if len(phone) >= 7:
-                    conditions.append("(p.phone=? OR (s.active=1 AND s.phone=?))")
-                    values.extend((phone, phone))
-                matches = conn.execute("""SELECT DISTINCT p.*,
-                    MAX(p.household_size, COALESCE((SELECT SUM(s2.max_party_size)
-                        FROM anniversary_parishioner_sources s2
-                        WHERE s2.parishioner_id=p.id AND s2.active=1),0)) AS priority_party_size
-                    FROM anniversary_parishioners p
-                    LEFT JOIN anniversary_parishioner_sources s ON s.parishioner_id=p.id
-                    WHERE p.active=1 AND (""" + " OR ".join(conditions) + ")", values).fetchall()
-                unique_matches = {row["id"]: row for row in matches}
-                if len(unique_matches) == 1:
-                    parishioner = next(iter(unique_matches.values()))
-                elif len(unique_matches) > 1:
-                    message = "The email and phone match different parish households."
-                    if status["registration_open"]:
-                        message += " Contact Joanne Deithorn at 561-389-6660 for help."
-                    errors.append(message)
-            if not parishioner and not errors:
-                name_matches = conn.execute("""SELECT DISTINCT p.*,
-                    MAX(p.household_size, COALESCE((SELECT SUM(s2.max_party_size)
-                        FROM anniversary_parishioner_sources s2
-                        WHERE s2.parishioner_id=p.id AND s2.active=1),0)) AS priority_party_size
-                    FROM anniversary_parishioners p
-                    JOIN anniversary_parishioner_sources s ON s.parishioner_id=p.id
-                    WHERE p.active=1 AND s.active=1 AND s.source_system='food_pantry'
-                    AND s.email='' AND s.phone='' AND lower(trim(s.source_name))=lower(trim(?))""",
-                                            (name,)).fetchall()
-                if len(name_matches) == 1:
-                    parishioner = name_matches[0]
-                elif len(name_matches) > 1:
-                    message = "More than one active Food Pantry volunteer has that name."
-                    if status["registration_open"]:
-                        message += " Contact Joanne Deithorn at 561-389-6660 for help."
-                    errors.append(message)
-
-            registrant_type = requested_type if requested_type in (
-                "registered", "non_registered", "guest") else (
-                "registered" if parishioner else
-                "registered" if status["phase"] == "registered" else
-                "non_registered" if status["phase"] == "non_registered" else "guest")
-            allowed_types = {
-                "registered": {"registered"},
-                "non_registered": {"registered", "non_registered"},
-                "public": {"registered", "non_registered", "guest"},
-            }.get(status["phase"], set())
-            if registrant_type not in allowed_types:
-                if status["phase"] == "registered":
-                    errors.append("Until January 4, registration is limited to active registered parish households.")
-                else:
-                    errors.append("Guest and visitor registration opens January 11, 2027.")
-            if registrant_type == "registered" and not parishioner:
-                errors.append("Registered parishioner RSVPs must use an email or phone number on the active parish list.")
-            if registrant_type == "non_registered" and parishioner:
-                errors.append("This contact matches an active parish household. Select registered parishioner.")
-            if status["phase"] == "registered" and parishioner:
-                party_limit = parishioner["priority_party_size"]
-                if party_count > party_limit:
-                    errors.append(f"During household priority registration, this RSVP is limited to {party_limit} registered family member(s).")
-            if len(attendee_names) != party_count:
-                errors.append("List the full name of every attendee, including yourself, one person per line.")
-            elif family_has_members and name.casefold() not in {
-                    attendee_name.casefold() for attendee_name in attendee_names}:
-                errors.append("The person submitting the RSVP must be one of the selected family members.")
-            elif not family_has_members and attendee_names[0].casefold() != name.casefold():
-                errors.append("The first attendee name must be the person submitting the RSVP.")
-            existing_rsvp = (conn.execute("""SELECT id FROM anniversary_rsvps
-                WHERE event_id=? AND parishioner_id=?""",
-                                          (event_id, parishioner["id"])).fetchone()
-                             if parishioner else None)
-            if not existing_rsvp and not parishioner:
-                contact_conditions, contact_values = [], [event_id, name]
-                if email:
-                    contact_conditions.append("instr(lower(contact),lower(?))>0")
-                    contact_values.append(email)
-                if len(phone) >= 7:
-                    contact_conditions.append("instr(contact,?)>0")
-                    contact_values.append(phone)
-                if contact_conditions:
-                    existing_rsvp = conn.execute("""SELECT id FROM anniversary_rsvps
-                        WHERE event_id=? AND lower(trim(name))=lower(trim(?)) AND ("""
-                                                 + " OR ".join(contact_conditions) + ")",
-                                                 contact_values).fetchone()
-            if existing_rsvp:
-                conn.rollback()
-                session["anniversary_existing_rsvp_id"] = existing_rsvp["id"]
-                if verified_household_id:
-                    verified = dict(session.get("anniversary_verified_families") or {})
-                    verified.pop(str(event_id), None)
-                    session["anniversary_verified_families"] = verified
-                return redirect(url_for("anniversary_already_registered"))
-            if parishioner and conn.execute("""SELECT 1 FROM anniversary_waitlist
-                    WHERE event_id=? AND parishioner_id=?""", (event_id, parishioner["id"])).fetchone():
-                errors.append("This parish household is already on the waiting list for this event.")
-            if errors:
-                conn.rollback()
-                for message in errors:
-                    flash(message, "error")
-                return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
-
-            values = (event_id, name, contact, party_count, notes,
+        cursor = conn.execute("""INSERT INTO anniversary_rsvps
+            (event_id,name,contact,party_count,notes,created,parishioner_id) VALUES(?,?,?,?,?,?,?)""",
+                     (event_id, name, contact, party_count, notes,
                       datetime.utcnow().isoformat(timespec="seconds"),
-                      parishioner["id"] if parishioner else None,
-                      "\n".join(attendee_names), registrant_type)
-            waitlisted = party_count > status["remaining"]
-            if waitlisted:
-                conn.execute("""INSERT INTO anniversary_waitlist
-                    (event_id,name,contact,party_count,notes,created,parishioner_id,
-                     attendee_names,registrant_type) VALUES(?,?,?,?,?,?,?,?,?)""", values)
-            else:
-                cursor = conn.execute("""INSERT INTO anniversary_rsvps
-                    (event_id,name,contact,party_count,notes,created,parishioner_id,
-                     attendee_names,registrant_type) VALUES(?,?,?,?,?,?,?,?,?)""", values)
-                for member in selected_family_members:
-                    member_name = " ".join(part for part in (
-                        member["first_name"], member["last_name"]) if part).strip()
-                    conn.execute("""INSERT OR IGNORE INTO anniversary_rsvp_members
-                        (rsvp_id,family_member_id,member_name) VALUES(?,?,?)""",
-                                 (cursor.lastrowid, member["id"], member_name))
-            conn.commit()
-            confirmed_rsvp_id = None if waitlisted else cursor.lastrowid
-        except sqlite3.OperationalError:
-            conn.rollback()
-            app.logger.exception("Could not reserve anniversary RSVP capacity")
-            flash("Registration is busy. Your RSVP was not saved; please try again.", "error")
-            return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
-        if waitlisted:
-            flash(f"The event does not have enough remaining places for your full party. You are on the waiting list and are not counted in the 225 confirmed attendees. If space becomes available, we will contact you at {contact}.", "ok")
-        if verified_household_id:
-            verified = dict(session.get("anniversary_verified_families") or {})
-            verified.pop(str(event_id), None)
-            session["anniversary_verified_families"] = verified
-        if confirmed_rsvp_id:
-            session["anniversary_confirmation_rsvp_id"] = confirmed_rsvp_id
-            return redirect(url_for("anniversary_rsvp_confirmation"))
-        return redirect(url_for("anniversary_rsvp_page") + f"#event-{event_id}")
+                      parishioner["id"] if parishioner else None))
+        for member in selected_members:
+            member_name = " ".join(x for x in (member["first_name"], member["last_name"]) if x).strip()
+            conn.execute("""INSERT INTO anniversary_rsvp_members
+                (rsvp_id,family_member_id,member_name) VALUES(?,?,?)""",
+                         (cursor.lastrowid, member["id"], member_name))
+        conn.commit()
+        flash("Thank you. Your RSVP has been received.", "ok")
+        return redirect(anniversary_rsvp_url(event_id))
 
     @app.route("/")
     @need()
@@ -4427,10 +5409,11 @@ def create_app(config=None):
 
     def pdf_fetcher(url, limit=2000):
         from weasyprint import default_url_fetcher
+        local_url = urlsplit(url)._replace(query="", fragment="").geturl()
         for prefix, folder in ((PDF_BASE + "uploads/", app.config["UPLOAD_DIR"]),
                                (PDF_BASE + "static/", app.static_folder)):
-            if url.startswith(prefix):
-                path = os.path.realpath(os.path.join(folder, url[len(prefix):]))
+            if local_url.startswith(prefix):
+                path = os.path.realpath(os.path.join(folder, local_url[len(prefix):]))
                 if not path.startswith(os.path.realpath(folder) + os.sep):
                     raise ValueError("blocked path")
                 import mimetypes
@@ -6460,53 +7443,556 @@ def create_app(config=None):
         except Exception:
             return None
 
-    @app.route("/admin/anniversary", methods=["GET", "POST"])
-    @need("admin", "editor")
-    def anniversary_admin():
+    def save_anniversary_history_photo(f):
+        from PIL import Image, ImageOps
+        ext = f.filename.rsplit(".", 1)[-1].lower() if f and f.filename and "." in f.filename else ""
+        if ext not in LIBRARY_EXT:
+            return None
+        original = secure_filename(f.filename)
+        title = os.path.splitext(original)[0].replace("_", " ").replace("-", " ").strip().title()
+        name = f"anniversary_history_{uuid.uuid4().hex}"
+        try:
+            im = ImageOps.exif_transpose(Image.open(f.stream))
+            im.load()
+            if getattr(im, "is_animated", False):
+                im.seek(0)
+            im.thumbnail((2400, 2400))
+            transparent = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+            if transparent:
+                name += ".png"
+                if im.mode not in ("RGBA", "LA"):
+                    im = im.convert("RGBA")
+                im.save(os.path.join(app.config["UPLOAD_DIR"], name), optimize=True)
+            else:
+                name += ".jpg"
+                if im.mode not in ("RGB", "L"):
+                    im = im.convert("RGB")
+                im.save(os.path.join(app.config["UPLOAD_DIR"], name), quality=88, optimize=True)
+            return name, title or "Historical photo"
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return None
+
+    def icloud_album_token(album_url):
+        value = (album_url or "").strip()
+        match = re.fullmatch(r"https://www\.icloud\.com/sharedalbum/#([A-Za-z0-9_-]+)", value)
+        return match.group(1) if match else ""
+
+    def icloud_partition(token):
+        alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        encoded = token[1:2] if token.startswith("A") else token[1:3]
+        if not encoded or any(character not in alphabet for character in encoded):
+            raise ValueError("The iCloud album token is invalid.")
+        value = 0
+        for character in encoded:
+            value = value * 62 + alphabet.index(character)
+        return value
+
+    def icloud_request_json(url, payload, timeout=180):
+        request_data = urllib.request.Request(
+            url, data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request_data, timeout=timeout) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            if exc.code != 330:
+                raise
+            redirect_data = json.loads(exc.read().decode("utf-8"))
+            host = redirect_data.get("X-Apple-MMe-Host")
+            if not host:
+                raise
+            redirected = urlsplit(url)
+            redirected_url = f"{redirected.scheme}://{host}{redirected.path}"
+            return icloud_request_json(redirected_url, payload, timeout)
+
+    def history_category_pattern(category_name):
+        builtins = {
+            "birthdays": r"\bbirthdays?\b",
+            "anniversaries": r"\banniversar(?:y|ies)\b",
+            "communion": r"\bcommunion\b",
+            "confirmation": r"\bconfirmation\b",
+        }
+        name = (category_name or "").strip()
+        if name.casefold() in builtins:
+            return re.compile(builtins[name.casefold()], re.IGNORECASE)
+        words = re.findall(r"\w+", name, flags=re.UNICODE)
+        if not words:
+            return None
+        phrase = r"\W+".join(re.escape(word) for word in words)
+        return re.compile(rf"(?<!\w){phrase}(?!\w)", re.IGNORECASE)
+
+    def icloud_photo_categories(caption, category_names=None):
+        names = category_names or ("Birthdays", "Anniversaries", "Communion", "Confirmation")
+        text = caption or ""
+        matched = []
+        for name in names:
+            pattern = history_category_pattern(name)
+            if pattern and pattern.search(text):
+                matched.append(name)
+        return matched
+
+    def assign_imported_photos_to_category(section_id, category_name):
+        pattern = history_category_pattern(category_name)
+        if not pattern:
+            return 0
+        rows = db().execute("""SELECT id,title,caption FROM anniversary_history_photos
+            WHERE uploaded_by='icloud-sync'""").fetchall()
+        photo_ids = [
+            row["id"] for row in rows
+            if pattern.search(" ".join((row["title"] or "", row["caption"] or "")))
+        ]
+        db().executemany("""INSERT OR IGNORE INTO anniversary_history_photo_sections
+            (photo_id,section_id) VALUES(?,?)""",
+                         ((photo_id, section_id) for photo_id in photo_ids))
+        db().execute("""UPDATE anniversary_history_photos SET section_id=?
+            WHERE section_id IS NULL AND id IN (
+                SELECT photo_id FROM anniversary_history_photo_sections WHERE section_id=?
+            )""", (section_id, section_id))
+        return len(photo_ids)
+
+    def sync_icloud_history_photos(album_url, limit=100, include_unorganized=False,
+                                   progress_callback=None):
+        token = icloud_album_token(album_url)
+        if not token:
+            raise ValueError("The iCloud Shared Album link is invalid.")
+        partition = icloud_partition(token)
+        base_url = f"https://p{partition:02d}-sharedstreams.icloud.com/{token}/sharedstreams"
+        feed = icloud_request_json(base_url + "/webstream", {})
+        photos = feed.get("photos") or []
+        batch_captions = {}
+        for photo in photos:
+            if photo.get("caption"):
+                batch_captions[photo.get("batchGuid", "")] = photo["caption"].strip()
         conn = db()
+        section_rows = conn.execute("""SELECT id,name FROM anniversary_history_sections
+            WHERE active=1""").fetchall()
+        section_ids = {row["name"]: row["id"] for row in section_rows}
+        for row in section_rows:
+            assign_imported_photos_to_category(row["id"], row["name"])
+        conn.commit()
+        existing_ids = {row["source_id"] for row in conn.execute(
+            """SELECT source_id FROM anniversary_history_photos WHERE source_id<>''""")}
+        candidates = []
+        existing = 0
+        unmatched = 0
+        ordered = sorted(photos, key=lambda item: (
+            item.get("batchDateCreated", ""), item.get("dateCreated", ""),
+            item.get("photoGuid", "")), reverse=True)
+        for photo in ordered:
+            source_id = photo.get("photoGuid", "")
+            if not source_id or source_id in existing_ids:
+                existing += bool(source_id)
+                continue
+            caption = (photo.get("caption") or
+                       batch_captions.get(photo.get("batchGuid", ""), "")).strip()
+            categories = icloud_photo_categories(caption, section_ids)
+            if not categories and not include_unorganized:
+                unmatched += 1
+                continue
+            derivatives = photo.get("derivatives") or {}
+            choices = []
+            for derivative in derivatives.values():
+                try:
+                    width = int(derivative.get("width", 0))
+                    height = int(derivative.get("height", 0))
+                except (TypeError, ValueError):
+                    continue
+                if derivative.get("checksum"):
+                    choices.append((width * height, derivative))
+            if not choices:
+                continue
+            derivative = max(choices, key=lambda item: item[0])[1]
+            candidates.append((photo, caption, categories, derivative))
+            if len(candidates) >= limit:
+                break
+        if not candidates:
+            return {"added": 0, "existing": existing, "unmatched": unmatched}
+        guid_items = [item[0]["photoGuid"] for item in candidates]
+        asset_items = {}
+        locations = {}
+        for offset in range(0, len(guid_items), 25):
+            asset_data = icloud_request_json(
+                base_url + "/webasseturls",
+                {"photoGuids": guid_items[offset:offset + 25]}, timeout=60)
+            asset_items.update(asset_data.get("items") or {})
+            locations.update(asset_data.get("locations") or {})
+        position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+            FROM anniversary_history_photos""").fetchone()[0]
+        added = 0
+        total = len(candidates)
+        if progress_callback:
+            progress_callback(0, total, added, existing, unmatched)
+        for processed, (photo, caption, categories, derivative) in enumerate(candidates, 1):
+            if progress_callback and processed > 1 and (processed - 1) % 5 == 0:
+                progress_callback(processed - 1, total, added, existing, unmatched)
+            asset = asset_items.get(derivative["checksum"])
+            if not asset:
+                continue
+            location = asset.get("url_location", "")
+            location_info = locations.get(location) or {}
+            scheme = location_info.get("scheme", "https")
+            download_url = f"{scheme}://{location}{asset.get('url_path', '')}"
+            try:
+                with urllib.request.urlopen(download_url, timeout=60) as response:
+                    raw = response.read(25 * 1024 * 1024 + 1)
+                if len(raw) > 25 * 1024 * 1024:
+                    continue
+                original_name = os.path.basename(urlsplit(download_url).path) or "icloud-photo.jpg"
+                saved = save_anniversary_history_photo(
+                    FileStorage(stream=io.BytesIO(raw), filename=original_name))
+            except (OSError, ValueError, HTTPError):
+                app.logger.exception("Could not import iCloud photo %s", photo.get("photoGuid"))
+                continue
+            if not saved:
+                continue
+            filename, fallback_title = saved
+            date_created = photo.get("dateCreated", "")
+            try:
+                photo_date = datetime.fromisoformat(
+                    date_created.replace("Z", "+00:00")).date().isoformat()
+            except (TypeError, ValueError):
+                photo_date = ""
+            title = caption[:160] or fallback_title[:160]
+            source = "iCloud Shared Album"
+            contributor = photo.get("contributorFullName", "").strip()
+            if contributor:
+                source += f" — {contributor}"
+            category_ids = [section_ids[name] for name in categories if name in section_ids]
+            primary_section = category_ids[0] if category_ids else None
+            try:
+                cursor = conn.execute("""INSERT INTO anniversary_history_photos
+                    (filename,title,caption,photo_date,source,section_id,published,position,
+                     uploaded_by,created,source_id,source_album,source_batch)
+                    VALUES(?,?,?,?,?,?,0,?,'icloud-sync',?,?,?,?)""",
+                                      (filename, title, caption, photo_date, source,
+                                       primary_section, position,
+                                       datetime.utcnow().isoformat(timespec="seconds"),
+                                       photo["photoGuid"], album_url,
+                                       photo.get("batchGuid", "")))
+            except sqlite3.IntegrityError:
+                conn.rollback()
+                try:
+                    os.remove(os.path.join(app.config["UPLOAD_DIR"], filename))
+                except OSError:
+                    pass
+                existing += 1
+                continue
+            conn.executemany("""INSERT OR IGNORE INTO anniversary_history_photo_sections
+                (photo_id,section_id) VALUES(?,?)""",
+                             ((cursor.lastrowid, category_id) for category_id in category_ids))
+            conn.commit()
+            position += 1
+            added += 1
+        if progress_callback:
+            progress_callback(total, total, added, existing, unmatched)
+        conn.commit()
+        return {"added": added, "existing": existing, "unmatched": unmatched}
+
+    def set_icloud_sync_status(status, expected_job_id=None):
+        conn = db()
+        if expected_job_id:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            current = icloud_sync_status(False)
+            if current.get("job_id") != expected_job_id:
+                conn.rollback()
+                return False
+        conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+            ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps(status),))
+        conn.commit()
+        return True
+
+    @app.cli.command("sync-icloud-history")
+    @click.option("--limit", type=click.IntRange(1, 250), default=25, show_default=True)
+    @click.option("--include-unorganized", is_flag=True)
+    @click.option("--job-id", default="")
+    def sync_icloud_history_command(limit, include_unorganized, job_id):
+        """Import new categorized photos from the saved iCloud Shared Album."""
+        row = db().execute("""SELECT v FROM meta
+            WHERE k='anniversary_icloud_album'""").fetchone()
+        if not row or not row["v"]:
+            if job_id:
+                now = datetime.utcnow().isoformat(timespec="seconds")
+                set_icloud_sync_status({
+                    "state": "error", "job_id": job_id, "started": now, "finished": now,
+                    "message": "No iCloud Shared Album is configured.",
+                }, expected_job_id=job_id)
+            raise SystemExit("No iCloud Shared Album is configured.")
+        claimed_job = bool(job_id)
+        job_id = job_id or uuid.uuid4().hex
+        started = datetime.utcnow().isoformat(timespec="seconds")
+        running = {
+            "state": "running", "job_id": job_id, "started": started, "updated": started,
+            "limit": limit, "include_unorganized": include_unorganized,
+        }
+        if not set_icloud_sync_status(
+                running, expected_job_id=job_id if claimed_job else None):
+            click.echo("This iCloud import job is no longer active; nothing was imported.")
+            return
+
+        def update_progress(processed, total, added, existing, unmatched):
+            status = {
+                "state": "running", "job_id": job_id, "started": started,
+                "updated": datetime.utcnow().isoformat(timespec="seconds"), "limit": limit,
+                "include_unorganized": include_unorganized,
+                "processed": processed, "total": total, "added": added,
+                "existing": existing, "unmatched": unmatched,
+            }
+            if not set_icloud_sync_status(status, expected_job_id=job_id):
+                raise RuntimeError("This iCloud import job was superseded.")
+        try:
+            result = sync_icloud_history_photos(
+                row["v"], limit=limit, include_unorganized=include_unorganized,
+                progress_callback=update_progress)
+        except Exception as exc:
+            set_icloud_sync_status({
+                "state": "error", "job_id": job_id, "started": started,
+                "finished": datetime.utcnow().isoformat(timespec="seconds"),
+                "message": str(exc) or exc.__class__.__name__,
+            }, expected_job_id=job_id)
+            raise
+        completed = {
+            "state": "complete", "job_id": job_id, "started": started,
+            "finished": datetime.utcnow().isoformat(timespec="seconds"),
+            **result,
+        }
+        if not set_icloud_sync_status(completed, expected_job_id=job_id):
+            raise click.ClickException("This iCloud import job was superseded.")
+        print(json.dumps(completed, sort_keys=True))
+
+    @app.cli.command("reset-icloud-history-sync")
+    def reset_icloud_history_sync_command():
+        """Clear a stale iCloud history-photo import status."""
+        now = datetime.utcnow().isoformat(timespec="seconds")
+        set_icloud_sync_status({"state": "idle", "updated": now})
+        click.echo("The iCloud import status is now idle.")
+
+    def anniversary_story_document(f):
+        ext = f.filename.rsplit(".", 1)[-1].lower() if f and f.filename and "." in f.filename else ""
+        original_name = secure_filename(f.filename)[:255]
+        title = os.path.splitext(original_name)[0].replace("_", " ").replace("-", " ").strip().title()
+        raw = f.stream.read(25 * 1024 * 1024 + 1)
+        if len(raw) > 25 * 1024 * 1024:
+            raise ValueError("Document is too large.")
+        if ext == "pdf":
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(raw))
+            if len(reader.pages) > 200:
+                raise ValueError("PDF has too many pages.")
+            text = "\n\n".join((page.extract_text() or "").strip() for page in reader.pages).strip()
+        elif ext == "docx":
+            text = docx_text(io.BytesIO(raw)).strip()
+        elif ext == "doc":
+            with tempfile.NamedTemporaryFile(suffix=".doc") as tmp:
+                tmp.write(raw)
+                tmp.flush()
+                text = doc_text(tmp.name).strip()
+        else:
+            raise ValueError("Use a PDF or Word document.")
+        if not text:
+            raise ValueError("No readable text was found.")
+        mimetypes = {
+            "pdf": "application/pdf",
+            "doc": "application/msword",
+            "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        }
+        stored_name = f"anniversary_story_{uuid.uuid4().hex}.{ext}"
+        with open(os.path.join(app.config["UPLOAD_DIR"], stored_name), "xb") as out:
+            out.write(raw)
+        thumbnail = ""
+        if ext == "pdf":
+            thumbnail = f"anniversary_story_{uuid.uuid4().hex}_preview.png"
+            try:
+                import fitz
+                with fitz.open(stream=raw, filetype="pdf") as document:
+                    if not document.page_count:
+                        raise ValueError("PDF has no pages.")
+                    pixmap = document[0].get_pixmap(dpi=120, alpha=False)
+                    pixmap.save(os.path.join(app.config["UPLOAD_DIR"], thumbnail))
+            except Exception:
+                try:
+                    os.remove(os.path.join(app.config["UPLOAD_DIR"], stored_name))
+                except OSError:
+                    pass
+                try:
+                    os.remove(os.path.join(app.config["UPLOAD_DIR"], thumbnail))
+                except OSError:
+                    pass
+                raise
+        return (title or "Imported historical story", text[:200000], original_name,
+                stored_name, mimetypes[ext], thumbnail)
+
+    @app.route("/65th-anniversary/admin/ministry-priority.csv")
+    @need("admin")
+    def anniversary_ministry_priority_export():
+        rows = db().execute("""SELECT p.household_name, assigned.first_name,
+            assigned.last_name, ministry.name AS ministry_name,
+            (SELECT GROUP_CONCAT(TRIM(COALESCE(member.first_name,'') || ' ' ||
+                COALESCE(member.last_name,'')), ', ')
+             FROM anniversary_family_members member
+             WHERE member.parishioner_id=p.id AND member.active=1 AND member.registered=1)
+                AS eligible_family_members
+            FROM anniversary_member_ministries mm
+            JOIN anniversary_family_members assigned ON assigned.id=mm.family_member_id
+            JOIN anniversary_parishioners p ON p.id=assigned.parishioner_id
+            JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+            WHERE assigned.active=1 AND assigned.registered=1
+              AND p.active=1 AND p.registered=1 AND ministry.active=1
+            ORDER BY p.household_name, assigned.last_name, assigned.first_name, ministry.name""").fetchall()
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(("Household", "Assigned ministry member", "Ministry",
+                         "Eligible active registered family members"))
+        for row in rows:
+            writer.writerow((
+                row["household_name"],
+                " ".join(part for part in (row["first_name"], row["last_name"]) if part),
+                row["ministry_name"],
+                row["eligible_family_members"] or "",
+            ))
+        response = make_response("\ufeff" + output.getvalue())
+        response.mimetype = "text/csv"
+        response.headers["Content-Disposition"] = (
+            'attachment; filename="anniversary-ministry-priority.csv"')
+        return response
+
+    @app.route("/admin/anniversary", methods=["GET", "POST"])
+    @app.route("/65th-anniversary/admin", methods=["GET", "POST"])
+    @app.route("/65th-anniversary/admin/<section>", methods=["GET", "POST"])
+    @need("admin", "editor")
+    def anniversary_admin(section=None):
+        conn = db()
+        valid_sections = {"overview", "users", "events", "volunteers", "ministries", "graphics", "history"}
+        if section is not None and section not in valid_sections:
+            abort(404)
+        if section == "history" and request.method == "GET":
+            return redirect(url_for("anniversary_history"))
+        admin_section = section or ("all" if request.path == "/admin/anniversary" else "overview")
+        if admin_section in {"users", "volunteers", "ministries", "graphics", "history"} and g.user["role"] != "admin":
+            abort(403)
         if request.method == "POST":
             action = request.form.get("action")
-            admin_actions = ("add_concept", "save_concept", "delete_concept", "results_visibility", "add_team",
+            if admin_section in ("overview", "all"):
+                admin_section = {
+                    "rsvp_only_mode": "overview",
+                    "add_concept": "graphics", "save_concept": "graphics",
+                    "delete_concept": "graphics", "results_visibility": "graphics",
+                    "import_history_photos": "history", "save_history_photo": "history",
+                    "delete_history_photo": "history",
+                    "add_history_story": "history", "import_history_story": "history",
+                    "save_history_story": "history", "delete_history_story": "history",
+                    "add_team": "volunteers", "save_team": "volunteers",
+                    "add_team_member": "volunteers", "save_team_member": "volunteers",
+                    "delete_team_member": "volunteers", "add_volunteer_slot": "volunteers",
+                    "save_volunteer_slot": "volunteers", "save_shift_signup": "volunteers",
+                    "delete_shift_signup": "volunteers",
+                    "add_ministry": "ministries", "save_ministry": "ministries",
+                    "add_ministry_idea": "ministries", "save_ministry_idea": "ministries",
+                    "delete_ministry_idea": "ministries",
+                    "import_parishioners": "users", "save_parishioner": "users",
+                    "assign_member_ministry": "users", "remove_member_ministry": "users",
+                    "set_member_access": "users", "assign_family_member_team": "users",
+                    "assign_family_member_slot": "users",
+                    "approve_anniversary_user": "users",
+                    "deactivate_anniversary_user": "users", "delete_anniversary_user": "users",
+                    "add_event": "events", "save_event": "events", "delete_rsvp": "events",
+                    "approve_pending_rsvp": "events", "reject_pending_rsvp": "events",
+                }.get(action, "overview")
+            admin_actions = ("rsvp_only_mode", "add_concept", "save_concept", "delete_concept", "results_visibility", "add_team",
+                             "import_history_photos", "save_history_photo", "delete_history_photo",
+                             "add_history_story", "import_history_story",
+                             "save_history_story", "delete_history_story",
                              "save_team", "add_team_member", "save_team_member", "delete_team_member",
+                             "assign_family_member_team", "assign_family_member_slot",
                              "add_volunteer_slot", "save_volunteer_slot", "save_shift_signup",
                              "delete_shift_signup", "import_parishioners", "save_parishioner",
+                             "assign_member_ministry", "remove_member_ministry",
                              "add_ministry", "save_ministry", "add_ministry_idea",
                              "save_ministry_idea", "delete_ministry_idea",
+                             "set_member_access",
                              "approve_anniversary_user", "deactivate_anniversary_user",
                              "delete_anniversary_user")
             if action in admin_actions and g.user["role"] != "admin":
                 abort(403)
-            if action in ("add_event", "save_event"):
+            if action == "rsvp_only_mode":
+                enabled = "1" if request.form.get("enabled") else "0"
+                conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_rsvp_only',?)
+                    ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (enabled,))
+                conn.commit()
+                g.anniversary_rsvp_only = enabled == "1"
+                flash("RSVP-only mode enabled. Public visitors can now access only RSVP."
+                      if enabled == "1"
+                      else "RSVP-only mode disabled. Public Anniversary sections are available again.", "ok")
+            elif action in ("add_event", "save_event"):
                 event_date = request.form.get("event_date", "").strip()
                 try:
                     event_date = date.fromisoformat(event_date).isoformat()
                 except ValueError:
                     flash("Enter a valid event date.", "error")
-                    return redirect(url_for("anniversary_admin"))
+                    return redirect(url_for("anniversary_admin", section=admin_section))
                 title = request.form.get("title", "").strip()
                 summary = request.form.get("summary", "").strip()
+                rsvp_phase = request.form.get("rsvp_phase", "public")
+                if rsvp_phase not in (
+                        "ministry", "registered", "registered_all",
+                        "registered_guests", "public"):
+                    rsvp_phase = "public"
+                rsvp_start_date = request.form.get("rsvp_start_date", "").strip()
+                if rsvp_start_date:
+                    try:
+                        rsvp_start_date = date.fromisoformat(rsvp_start_date).isoformat()
+                    except ValueError:
+                        flash("Enter a valid RSVP opening date.", "error")
+                        return redirect(url_for("anniversary_admin", section=admin_section))
+                    if rsvp_start_date > event_date:
+                        flash("The RSVP opening date cannot be after the event.", "error")
+                        return redirect(url_for("anniversary_admin", section=admin_section))
+                schedule = []
+                for field in ("ministry_rsvp_date", "registered_rsvp_date",
+                              "public_rsvp_date"):
+                    value = request.form.get(field, "").strip()
+                    if value:
+                        try:
+                            value = date.fromisoformat(value).isoformat()
+                        except ValueError:
+                            flash("Enter valid RSVP opening dates.", "error")
+                            return redirect(url_for("anniversary_admin", section=admin_section))
+                    schedule.append(value)
+                if any(schedule) and not all(schedule):
+                    flash("Enter all three RSVP opening dates to use automatic phases.", "error")
+                    return redirect(url_for("anniversary_admin", section=admin_section))
+                if all(schedule) and not (
+                        schedule[0] <= schedule[1] <= schedule[2] <= event_date):
+                    flash("RSVP dates must be ordered Ministry, Families, Everyone Else "
+                          "and cannot be after the event.", "error")
+                    return redirect(url_for("anniversary_admin", section=admin_section))
                 if len(title) > 160 or len(summary) > 2000:
                     flash("Event titles must be 160 characters or fewer and details 2,000 characters or fewer.", "error")
-                    return redirect(url_for("anniversary_admin"))
+                    return redirect(url_for("anniversary_admin", section=admin_section))
                 if action == "add_event":
                     slug = "anniversary-" + event_date + "-" + secrets.token_hex(4)
                     position = conn.execute("SELECT COALESCE(MAX(position),-1)+1 FROM anniversary_events").fetchone()[0]
                     conn.execute("""INSERT INTO anniversary_events
-                        (slug,title,event_date,summary,rsvp_open,published,position)
-                        VALUES(?,?,?,?,?,?,?)""",
+                        (slug,title,event_date,summary,rsvp_open,published,position,rsvp_phase,
+                         rsvp_start_date,ministry_rsvp_date,registered_rsvp_date,public_rsvp_date)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                                  (slug, title, event_date, summary,
                                   1 if request.form.get("rsvp_open") else 0,
-                                  1 if request.form.get("published") else 0, position))
+                                  1 if request.form.get("published") else 0, position, rsvp_phase,
+                                  rsvp_start_date, *schedule))
                 else:
                     event_id = int(request.form.get("event_id", 0))
                     if not conn.execute("SELECT 1 FROM anniversary_events WHERE id=?", (event_id,)).fetchone():
                         abort(404)
                     conn.execute("""UPDATE anniversary_events
-                        SET title=?, event_date=?, summary=?, rsvp_open=?, published=?
+                        SET title=?, event_date=?, summary=?, rsvp_open=?, published=?, rsvp_phase=?,
+                            rsvp_start_date=?,ministry_rsvp_date=?,registered_rsvp_date=?,
+                            public_rsvp_date=?
                         WHERE id=?""",
                                  (title, event_date, summary,
                                   1 if request.form.get("rsvp_open") else 0,
-                                  1 if request.form.get("published") else 0, event_id))
+                                  1 if request.form.get("published") else 0, rsvp_phase,
+                                  rsvp_start_date, *schedule, event_id))
                 conn.commit()
                 flash("Anniversary event saved.", "ok")
             elif action == "save_rsvp":
@@ -6553,18 +8039,25 @@ def create_app(config=None):
                     conn.commit()
                     flash("RSVP changes saved.", "ok")
             elif action == "delete_rsvp":
-                conn.execute("DELETE FROM anniversary_rsvps WHERE id=?", (int(request.form.get("rsvp_id", 0)),))
+                rsvp_id = int(request.form.get("rsvp_id", 0))
+                conn.execute("DELETE FROM anniversary_rsvp_members WHERE rsvp_id=?", (rsvp_id,))
+                conn.execute("DELETE FROM anniversary_rsvps WHERE id=?", (rsvp_id,))
                 conn.commit()
                 flash("RSVP deleted.", "ok")
-            elif action == "delete_waitlist":
-                conn.execute("DELETE FROM anniversary_waitlist WHERE id=?",
-                             (int(request.form.get("waitlist_id", 0)),))
+            elif action in ("approve_pending_rsvp", "reject_pending_rsvp"):
+                rsvp_id = int(request.form.get("rsvp_id", 0))
+                status = "approved" if action == "approve_pending_rsvp" else "rejected"
+                cursor = conn.execute("""UPDATE anniversary_rsvps SET status=?
+                    WHERE id=? AND status='pending'""", (status, rsvp_id))
+                if not cursor.rowcount:
+                    abort(404)
                 conn.commit()
-                flash("Waiting-list entry deleted.", "ok")
+                flash("Pending RSVP approved and added to the confirmed totals."
+                      if status == "approved" else "Pending RSVP rejected.", "ok")
             elif action == "add_concept":
                 f = request.files.get("concept_image")
                 title = request.form.get("title", "").strip()[:120]
-                description = request.form.get("description", "").strip()[:1000]
+                description = request.form.get("description", "").strip()
                 alt = request.form.get("alt", "").strip()[:500]
                 if not title or not alt:
                     flash("Enter a concept name and meaningful alternative text.", "error")
@@ -6600,7 +8093,7 @@ def create_app(config=None):
                         position = concept["position"]
                     conn.execute("""UPDATE anniversary_concepts
                         SET title=?, description=?, alt=?, active=?, position=? WHERE id=?""",
-                                 (title, request.form.get("description", "").strip()[:1000], alt,
+                                 (title, request.form.get("description", "").strip(), alt,
                                   1 if request.form.get("active") else 0, position, concept_id))
                     conn.commit()
                     flash("Anniversary concept saved.", "ok")
@@ -6617,12 +8110,200 @@ def create_app(config=None):
                             os.remove(image_path)
                         except OSError:
                             flash("The graphic could not be deleted from storage. Please try again.", "error")
-                            return redirect(url_for("anniversary_admin"))
+                            return redirect(url_for("anniversary_admin", section=admin_section))
                 conn.execute("""DELETE FROM anniversary_votes WHERE user_id IN
                     (SELECT user_id FROM anniversary_votes WHERE concept_id=?)""", (concept_id,))
                 conn.execute("UPDATE anniversary_concepts SET active=0, deleted=1 WHERE id=?", (concept_id,))
                 conn.commit()
                 flash("Anniversary graphic deleted.", "ok")
+            elif action == "import_history_photos":
+                files = [f for f in request.files.getlist("history_photos") if f and f.filename]
+                source = request.form.get("source", "").strip()[:500]
+                added, skipped = 0, []
+                position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+                    FROM anniversary_history_photos""").fetchone()[0]
+                for f in files[:100]:
+                    saved = save_anniversary_history_photo(f)
+                    if not saved:
+                        skipped.append(f.filename)
+                        continue
+                    filename, title = saved
+                    conn.execute("""INSERT INTO anniversary_history_photos
+                        (filename,title,source,published,position,uploaded_by,created)
+                        VALUES(?,?,?,0,?,?,?)""",
+                                 (filename, title[:160], source, position, g.user["username"],
+                                  datetime.utcnow().isoformat(timespec="seconds")))
+                    position += 1
+                    added += 1
+                conn.commit()
+                if added:
+                    flash(f"Imported {added} historical photo{'s' if added != 1 else ''}. "
+                          "Add descriptions and publish them when ready.", "ok")
+                else:
+                    flash("No photos were imported. Use JPG, PNG, GIF, WebP, or TIFF images.", "error")
+                if skipped:
+                    flash("Skipped files that could not be read as images: " + ", ".join(skipped[:10]), "error")
+            elif action == "save_history_photo":
+                photo_id = int(request.form.get("photo_id", 0))
+                photo = conn.execute("SELECT * FROM anniversary_history_photos WHERE id=?",
+                                     (photo_id,)).fetchone()
+                if not photo:
+                    abort(404)
+                title = request.form.get("title", "").strip()[:160]
+                alt = request.form.get("alt", "").strip()[:500]
+                caption = request.form.get("caption", "").strip()[:2000]
+                source = request.form.get("source", "").strip()[:500]
+                photo_date = request.form.get("photo_date", "").strip()
+                if photo_date:
+                    try:
+                        photo_date = date.fromisoformat(photo_date).isoformat()
+                    except ValueError:
+                        flash("Enter a valid photo date.", "error")
+                        return redirect(url_for("anniversary_admin", section=admin_section))
+                try:
+                    position = int(request.form.get("position", photo["position"]))
+                except ValueError:
+                    position = photo["position"]
+                published = bool(request.form.get("published"))
+                if published and (not title or not alt):
+                    flash("Published photos need a title and alternative text.", "error")
+                else:
+                    conn.execute("""UPDATE anniversary_history_photos
+                        SET title=?, alt=?, caption=?, photo_date=?, source=?,
+                            published=?, position=? WHERE id=?""",
+                                 (title, alt, caption, photo_date, source,
+                                  1 if published else 0, position, photo_id))
+                    conn.commit()
+                    flash("Historical photo saved.", "ok")
+            elif action == "delete_history_photo":
+                photo_id = int(request.form.get("photo_id", 0))
+                photo = conn.execute("SELECT * FROM anniversary_history_photos WHERE id=?",
+                                     (photo_id,)).fetchone()
+                if not photo:
+                    abort(404)
+                path = os.path.join(app.config["UPLOAD_DIR"], os.path.basename(photo["filename"]))
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    flash("The photo file could not be removed from storage. Please try again.", "error")
+                    return redirect(url_for("anniversary_admin", section=admin_section))
+                conn.execute("DELETE FROM anniversary_history_photos WHERE id=?", (photo_id,))
+                conn.commit()
+                flash("Historical photo deleted.", "ok")
+            elif action == "add_history_story":
+                title = request.form.get("title", "").strip()[:200]
+                body = request.form.get("body", "").strip()[:200000]
+                story_date = request.form.get("story_date", "").strip()
+                if story_date:
+                    try:
+                        story_date = date.fromisoformat(story_date).isoformat()
+                    except ValueError:
+                        flash("Enter a valid story date.", "error")
+                        return redirect(url_for("anniversary_admin", section=admin_section))
+                if not title or not body:
+                    flash("Enter a story title and story text.", "error")
+                else:
+                    position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+                        FROM anniversary_history_stories""").fetchone()[0]
+                    conn.execute("""INSERT INTO anniversary_history_stories
+                        (title,body,story_date,source,imported_from,published,position,uploaded_by,created)
+                        VALUES(?,?,?,?,?,?,?,?,?)""",
+                                 (title, body, story_date, request.form.get("source", "").strip()[:500],
+                                  "", 1 if request.form.get("published") else 0, position,
+                                  g.user["username"], datetime.utcnow().isoformat(timespec="seconds")))
+                    conn.commit()
+                    flash("Historical story added.", "ok")
+            elif action == "import_history_story":
+                document = request.files.get("story_document")
+                if not document or not document.filename:
+                    flash("Choose a PDF or Word document.", "error")
+                else:
+                    from pypdf.errors import PyPdfError
+                    try:
+                        title, body, original_name, stored_name, mimetype, thumbnail = anniversary_story_document(document)
+                    except (ImportError, ValueError, OSError, EOFError, RuntimeError, zipfile.BadZipFile, KeyError,
+                            ElementTree.ParseError, subprocess.SubprocessError, PyPdfError):
+                        flash("The document could not be read. Use a text-based PDF or a valid Word "
+                              "document; scanned pages need OCR before upload.", "error")
+                    else:
+                        try:
+                            position = conn.execute("""SELECT COALESCE(MAX(position),-1)+1
+                                FROM anniversary_history_stories""").fetchone()[0]
+                            conn.execute("""INSERT INTO anniversary_history_stories
+                                (title,body,source,imported_from,document_filename,document_mimetype,
+                                 document_thumbnail,
+                                 published,position,uploaded_by,created)
+                                VALUES(?,?,?,?,?,?,?,0,?,?,?)""",
+                                         (title[:200], body,
+                                          request.form.get("source", "").strip()[:500],
+                                          original_name, stored_name, mimetype, thumbnail, position,
+                                          g.user["username"],
+                                          datetime.utcnow().isoformat(timespec="seconds")))
+                            conn.commit()
+                        except Exception:
+                            try:
+                                os.remove(os.path.join(app.config["UPLOAD_DIR"], stored_name))
+                            except OSError:
+                                pass
+                            if thumbnail:
+                                try:
+                                    os.remove(os.path.join(app.config["UPLOAD_DIR"], thumbnail))
+                                except OSError:
+                                    pass
+                            raise
+                        flash("The original document and searchable text were imported as a private "
+                              "draft for review.", "ok")
+            elif action == "save_history_story":
+                story_id = int(request.form.get("story_id", 0))
+                story = conn.execute("SELECT * FROM anniversary_history_stories WHERE id=?",
+                                     (story_id,)).fetchone()
+                if not story:
+                    abort(404)
+                title = request.form.get("title", "").strip()[:200]
+                body = request.form.get("body", "").strip()[:200000]
+                story_date = request.form.get("story_date", "").strip()
+                if story_date:
+                    try:
+                        story_date = date.fromisoformat(story_date).isoformat()
+                    except ValueError:
+                        flash("Enter a valid story date.", "error")
+                        return redirect(url_for("anniversary_admin", section=admin_section))
+                try:
+                    position = int(request.form.get("position", story["position"]))
+                except ValueError:
+                    position = story["position"]
+                if not title or not body:
+                    flash("Each story needs a title and story text.", "error")
+                else:
+                    conn.execute("""UPDATE anniversary_history_stories
+                        SET title=?, body=?, story_date=?, source=?, published=?, position=?
+                        WHERE id=?""",
+                                 (title, body, story_date, request.form.get("source", "").strip()[:500],
+                                  1 if request.form.get("published") else 0, position, story_id))
+                    conn.commit()
+                    flash("Historical story saved.", "ok")
+            elif action == "delete_history_story":
+                story_id = int(request.form.get("story_id", 0))
+                story = conn.execute("SELECT * FROM anniversary_history_stories WHERE id=?",
+                                     (story_id,)).fetchone() or abort(404)
+                if story["document_filename"]:
+                    for filename in (story["document_filename"], story["document_thumbnail"]):
+                        if not filename:
+                            continue
+                        try:
+                            os.remove(os.path.join(app.config["UPLOAD_DIR"],
+                                                   os.path.basename(filename)))
+                        except FileNotFoundError:
+                            pass
+                        except OSError:
+                            flash("The original document files could not be removed from storage. "
+                                  "Please try again.", "error")
+                            return redirect(url_for("anniversary_admin", section=admin_section))
+                conn.execute("DELETE FROM anniversary_history_stories WHERE id=?", (story_id,))
+                conn.commit()
+                flash("Historical story deleted.", "ok")
             elif action == "results_visibility":
                 visible = "1" if request.form.get("public") else "0"
                 conn.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('anniversary_results_public',?)", (visible,))
@@ -6680,6 +8361,76 @@ def create_app(config=None):
                                   datetime.utcnow().isoformat(timespec="seconds")))
                     conn.commit()
                     flash("Team member assigned.", "ok")
+            elif action in ("assign_family_member_team", "assign_family_member_slot"):
+                try:
+                    family_member_id = int(request.form.get("member_id", 0))
+                except ValueError:
+                    family_member_id = 0
+                member = conn.execute("""SELECT * FROM anniversary_family_members
+                    WHERE id=? AND active=1""", (family_member_id,)).fetchone()
+                if not member:
+                    flash("Choose an active imported member.", "error")
+                else:
+                    display_name = " ".join(
+                        part for part in (member["first_name"], member["last_name"]) if part
+                    )[:160]
+                    contact = (member["email"] or member["mobile_phone"]
+                               or member["home_phone"] or "")[:240]
+                    if action == "assign_family_member_team":
+                        try:
+                            team_id = int(request.form.get("team_id", 0))
+                        except ValueError:
+                            team_id = 0
+                        team = conn.execute("SELECT name FROM anniversary_teams WHERE id=?",
+                                            (team_id,)).fetchone()
+                        duplicate = conn.execute("""SELECT id FROM anniversary_team_members
+                            WHERE team_id=? AND family_member_id=?""",
+                                                 (team_id, family_member_id)).fetchone()
+                        if not team:
+                            flash("Choose a ministry or volunteer team.", "error")
+                        elif duplicate:
+                            flash(f"{display_name} is already assigned to {team['name']}.", "error")
+                        else:
+                            conn.execute("""INSERT INTO anniversary_team_members
+                                (team_id,name,contact,responsibility,notes,source,status,created,family_member_id)
+                                VALUES(?,?,?,'','','assigned','approved',?,?)""",
+                                         (team_id, display_name, contact,
+                                          datetime.utcnow().isoformat(timespec="seconds"),
+                                          family_member_id))
+                            conn.commit()
+                            flash(f"{display_name} was added to {team['name']}.", "ok")
+                    else:
+                        try:
+                            slot_id = int(request.form.get("slot_id", 0))
+                        except ValueError:
+                            slot_id = 0
+                        slot = conn.execute("""SELECT s.*, t.name AS team_name
+                            FROM anniversary_volunteer_slots s
+                            JOIN anniversary_teams t ON t.id=s.team_id WHERE s.id=?""",
+                                            (slot_id,)).fetchone()
+                        duplicate = conn.execute("""SELECT id FROM anniversary_shift_signups
+                            WHERE slot_id=? AND family_member_id=?""",
+                                                 (slot_id, family_member_id)).fetchone()
+                        reserved = conn.execute("""SELECT COUNT(*) FROM anniversary_shift_signups
+                            WHERE slot_id=? AND status IN ('pending','approved')""",
+                                                (slot_id,)).fetchone()[0] if slot else 0
+                        if not slot:
+                            flash("Choose a volunteer event.", "error")
+                        elif duplicate:
+                            flash(f"{display_name} is already assigned to {slot['title']}.", "error")
+                        elif reserved >= slot["capacity"]:
+                            flash("That volunteer event is already full.", "error")
+                        else:
+                            conn.execute("""INSERT INTO anniversary_shift_signups
+                                (slot_id,name,contact,notes,status,created,family_member_id)
+                                VALUES(?,?,?,'','approved',?,?)""",
+                                         (slot_id, display_name, contact,
+                                          datetime.utcnow().isoformat(timespec="seconds"),
+                                          family_member_id))
+                            conn.commit()
+                            flash(f"{display_name} was added to {slot['title']}.", "ok")
+                return redirect(url_for("anniversary_admin", section="users",
+                                        member_search=request.form.get("member_search", "").strip()[:100]))
             elif action == "save_team_member":
                 member_id = int(request.form.get("member_id", 0))
                 member = conn.execute("SELECT * FROM anniversary_team_members WHERE id=?", (member_id,)).fetchone()
@@ -6784,167 +8535,153 @@ def create_app(config=None):
                         if "member_duid" in normalized_headers and "family_duid" in normalized_headers:
                             families = {}
                             skipped = 0
-                            allowed_statuses = {"active", "inactive"}
-                            excluded_groups = {"moved", "deceased", "retired", "unknown"}
                             for row in source_rows:
                                 family_id = cell(row, "family_duid")[:80]
                                 member_id = cell(row, "member_duid")[:80]
                                 first_name = cell(row, "member_first")[:120]
                                 last_name = cell(row, "member_last")[:120]
-                                if not family_id or not member_id or not (first_name or last_name):
+                                if not family_id or not member_id:
                                     skipped += 1
                                     continue
-                                if not first_name:
+                                if not first_name and last_name:
                                     first_name, last_name = last_name, ""
-                                email = cell(row, "member_e-mail", "member_e_mail",
-                                             "member_email").lower()[:200]
-                                def normalized_phone(value):
-                                    digits = re.sub(r"\D", "", value)
-                                    return (digits[-10:] if len(digits) >= 10 else digits)[:20]
-                                home_phone = normalized_phone(cell(row, "home_phone"))
-                                mobile_phone = normalized_phone(cell(row, "mobile_phone"))
-                                member_status = cell(row, "member_status")[:80]
-                                status_key = member_status.casefold()
-                                registered = cell(row, "registered").casefold() in (
-                                    "yes", "y", "true", "1")
-                                family_group = cell(row, "family_group")[:120]
-                                group_key = family_group.casefold()
-                                eligible = (registered and status_key in allowed_statuses
-                                            and group_key not in excluded_groups)
-                                family_name = cell(row, "family_last_name")[:160]
-                                mailing_name = cell(row, "mailing_name")[:160]
-                                base_name = family_name or mailing_name or last_name
-                                household_name = (base_name if base_name.casefold().endswith("family")
-                                                  else f"{base_name} Family")[:160]
+                                elif not first_name:
+                                    first_name = "Unnamed member"
+                                email = cell(row, "member_e-mail", "member_e_mail", "member_email").lower()[:200]
+                                home_phone = normalized_anniversary_phone(cell(row, "home_phone"))[:20]
+                                mobile_phone = normalized_anniversary_phone(cell(row, "mobile_phone"))[:20]
+                                status = cell(row, "member_status").lower()
+                                registered = cell(row, "registered").lower() in ("yes", "y", "true", "1")
+                                active = status == "active"
+                                family_name = cell(row, "family_last_name", "mailing_name")[:160]
+                                household_name = family_name if family_name.lower().endswith("family") else f"{family_name} Family"
                                 family = families.setdefault(family_id, {
                                     "name": household_name, "emails": [], "phones": [],
-                                    "members": [], "groups": [], "eligible": False,
+                                    "members": [], "groups": [], "active": False,
                                 })
-                                if eligible:
-                                    if email and email not in family["emails"]:
-                                        family["emails"].append(email)
-                                    for number in (mobile_phone, home_phone):
-                                        if number and number not in family["phones"]:
-                                            family["phones"].append(number)
+                                if email and email not in family["emails"]:
+                                    family["emails"].append(email)
+                                for number in (mobile_phone, home_phone):
+                                    if number and number not in family["phones"]:
+                                        family["phones"].append(number)
+                                family_group = cell(row, "family_group")[:120]
                                 if family_group and family_group not in family["groups"]:
                                     family["groups"].append(family_group)
-                                family["eligible"] = family["eligible"] or eligible
+                                family["active"] = family["active"] or (active and registered)
                                 family["members"].append({
                                     "external_id": member_id, "first_name": first_name,
-                                    "last_name": last_name,
-                                    "member_type": cell(row, "member_type")[:80],
+                                    "last_name": last_name, "member_type": cell(row, "member_type")[:80],
                                     "email": email, "home_phone": home_phone,
                                     "mobile_phone": mobile_phone, "registered": registered,
-                                    "active": status_key == "active",
-                                    "member_status": member_status,
-                                    "family_group": family_group, "eligible": eligible,
+                                    "active": active, "family_group": family_group,
                                 })
-                            if not families:
-                                flash("No valid parish families were found in that member export.",
-                                      "error")
-                                return redirect(url_for("anniversary_admin"))
-                            else:
-                                conn.execute("BEGIN IMMEDIATE")
-                                if request.form.get("replace"):
-                                    conn.execute("""UPDATE anniversary_parishioners SET active=0
-                                        WHERE external_family_id<>''""")
-                                    conn.execute("""UPDATE anniversary_family_members
-                                        SET active=0, member_status='Missing from latest export'
-                                        WHERE external_member_id<>''""")
-                                now = datetime.utcnow().isoformat(timespec="seconds")
-                                households_added = households_updated = 0
-                                members_added = members_updated = eligible_count = 0
-                                for family_id, family in families.items():
-                                    eligible_members = [
-                                        member for member in family["members"]
-                                        if member["eligible"]
-                                    ]
-                                    eligible_count += len(eligible_members)
-                                    primary = next((
-                                        member for member in eligible_members
-                                        if member["member_type"].casefold() == "head"
-                                    ), eligible_members[0] if eligible_members else family["members"][0])
-                                    family_group = ", ".join(family["groups"])
-                                    existing = conn.execute("""SELECT id
-                                        FROM anniversary_parishioners
-                                        WHERE external_family_id=?""", (family_id,)).fetchone()
-                                    values = (
-                                        family["name"], primary["first_name"],
-                                        primary["last_name"],
-                                        family["emails"][0] if family["emails"] else "",
-                                        family["phones"][0] if family["phones"] else "",
-                                        max(1, len(eligible_members)),
-                                        1 if family["eligible"] else 0,
-                                        1 if any(m["registered"] for m in family["members"]) else 0,
-                                        family_group, "Family group: " + family_group, family_id,
-                                    )
-                                    if existing:
-                                        household_id = existing["id"]
-                                        conn.execute("""UPDATE anniversary_parishioners
-                                            SET household_name=?,first_name=?,last_name=?,email=?,
-                                                phone=?,household_size=?,active=?,registered=?,
-                                                family_group=?,notes=?,external_family_id=?
-                                            WHERE id=?""", (*values, household_id))
-                                        households_updated += 1
+                            if request.form.get("replace"):
+                                conn.execute("UPDATE anniversary_parishioners SET active=0")
+                                conn.execute("UPDATE anniversary_family_members SET active=0")
+                            now = datetime.utcnow().isoformat(timespec="seconds")
+                            households_added = households_updated = members_added = members_updated = 0
+                            for family_id, family in families.items():
+                                active_members = [m for m in family["members"] if m["active"] and m["registered"]]
+                                registered_members = [m for m in family["members"] if m["registered"]]
+                                family_group = ", ".join(family["groups"])
+                                existing = conn.execute("""SELECT id FROM anniversary_parishioners
+                                    WHERE external_family_id=?""", (family_id,)).fetchone()
+                                values = (family["name"], family["emails"][0] if family["emails"] else "",
+                                          family["phones"][0] if family["phones"] else "",
+                                          max(1, len(active_members)), 1 if family["active"] else 0,
+                                          1 if registered_members else 0, family_group,
+                                          "Family group: " + family_group, family_id)
+                                if existing:
+                                    household_id = existing["id"]
+                                    conn.execute("""UPDATE anniversary_parishioners SET household_name=?,
+                                        email=?, phone=?, household_size=?, active=?, registered=?,
+                                        family_group=?, notes=?, external_family_id=? WHERE id=?""",
+                                                 (*values, household_id))
+                                    households_updated += 1
+                                else:
+                                    cursor = conn.execute("""INSERT INTO anniversary_parishioners
+                                        (household_name,email,phone,household_size,active,registered,
+                                        family_group,notes,external_family_id,created)
+                                        VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                                                          (*values, now))
+                                    household_id = cursor.lastrowid
+                                    households_added += 1
+                                for member in family["members"]:
+                                    existing_member = conn.execute("""SELECT id FROM anniversary_family_members
+                                        WHERE external_member_id=?""", (member["external_id"],)).fetchone()
+                                    member_values = (household_id, member["first_name"], member["last_name"],
+                                                     member["member_type"], member["email"],
+                                                     member["home_phone"], member["mobile_phone"],
+                                                     1 if member["registered"] else 0,
+                                                     1 if member["active"] else 0, member["family_group"])
+                                    if existing_member:
+                                        conn.execute("""UPDATE anniversary_family_members SET parishioner_id=?,
+                                            first_name=?, last_name=?, member_type=?, email=?, home_phone=?,
+                                            mobile_phone=?, registered=?, active=?, family_group=?
+                                            WHERE id=?""", (*member_values, existing_member["id"]))
+                                        members_updated += 1
                                     else:
-                                        cursor = conn.execute("""INSERT INTO anniversary_parishioners
-                                            (household_name,first_name,last_name,email,phone,
-                                             household_size,active,registered,family_group,notes,
-                                             external_family_id,created)
-                                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (*values, now))
-                                        household_id = cursor.lastrowid
-                                        households_added += 1
-                                    for member in family["members"]:
-                                        existing_member = conn.execute("""SELECT id
-                                            FROM anniversary_family_members
-                                            WHERE external_member_id=?""",
-                                                                       (member["external_id"],)).fetchone()
-                                        member_values = (
-                                            household_id, member["first_name"], member["last_name"],
-                                            member["member_type"], member["email"],
-                                            member["home_phone"], member["mobile_phone"],
-                                            1 if member["registered"] else 0,
-                                            1 if member["active"] else 0, member["family_group"],
-                                            member["member_status"],
-                                        )
-                                        if existing_member:
-                                            conn.execute("""UPDATE anniversary_family_members
-                                                SET parishioner_id=?,first_name=?,last_name=?,
-                                                    member_type=?,email=?,home_phone=?,
-                                                    mobile_phone=?,registered=?,active=?,
-                                                    family_group=?,member_status=? WHERE id=?""",
-                                                         (*member_values, existing_member["id"]))
-                                            members_updated += 1
-                                        else:
-                                            conn.execute("""INSERT INTO anniversary_family_members
-                                                (parishioner_id,first_name,last_name,member_type,
-                                                 email,home_phone,mobile_phone,registered,active,
-                                                 family_group,member_status,external_member_id,created)
-                                                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                                                         (*member_values, member["external_id"], now))
-                                            members_added += 1
-                                conn.commit()
-                                excluded_count = sum(
-                                    len(family["members"]) for family in families.values()
-                                ) - eligible_count
-                                message = (
-                                    f"Member directory imported: {households_added} families added, "
-                                    f"{households_updated} updated; {members_added} members added, "
-                                    f"{members_updated} updated; {eligible_count} RSVP-eligible, "
-                                    f"{excluded_count} excluded by status")
-                                if skipped:
-                                    message += f"; {skipped} invalid row(s) skipped"
-                                flash(message + ". Existing RSVPs and waitlist entries were unchanged.",
-                                      "ok")
-                                return redirect(url_for("anniversary_admin"))
+                                        conn.execute("""INSERT INTO anniversary_family_members
+                                            (parishioner_id,first_name,last_name,member_type,email,home_phone,
+                                            mobile_phone,registered,active,family_group,external_member_id,created)
+                                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                                     (*member_values, member["external_id"], now))
+                                        members_added += 1
+                            conn.commit()
+                            message = (f"Member list imported: {households_added} families added, "
+                                       f"{households_updated} updated; {members_added} members added, "
+                                       f"{members_updated} updated")
+                            if skipped:
+                                message += f"; {skipped} invalid row(s) skipped"
+                            flash(message + ".", "ok")
+                            return redirect(url_for("anniversary_admin", section=admin_section))
+                        if "family_duid" in normalized_headers and "member_duid" not in normalized_headers:
+                            if request.form.get("replace"):
+                                conn.execute("UPDATE anniversary_parishioners SET active=0, registered=0")
+                            now = datetime.utcnow().isoformat(timespec="seconds")
+                            added = updated = skipped = 0
+                            for row in source_rows:
+                                family_id = cell(row, "family_duid")[:80]
+                                household_name = cell(row, "family", "mailing_name")[:160]
+                                if not family_id or not household_name:
+                                    skipped += 1
+                                    continue
+                                email = cell(row, "e-mail_address", "email_address", "email").lower()[:200]
+                                phone = normalized_anniversary_phone(
+                                    cell(row, "primary_phone", "home_phone", "phone"))[:20]
+                                registered = cell(row, "registered").lower() in ("yes", "y", "true", "1")
+                                family_group = cell(row, "family_group")[:120]
+                                active = registered and family_group.lower() in ("active", "staff")
+                                existing = conn.execute("""SELECT * FROM anniversary_parishioners
+                                    WHERE external_family_id=?""", (family_id,)).fetchone()
+                                notes = "Family group: " + family_group
+                                if existing:
+                                    conn.execute("""UPDATE anniversary_parishioners SET household_name=?,
+                                        email=?, phone=?, active=?, registered=?, family_group=?,
+                                        notes=? WHERE id=?""",
+                                                 (household_name, email or existing["email"],
+                                                  phone or existing["phone"], 1 if active else 0,
+                                                  1 if registered else 0, family_group, notes,
+                                                  existing["id"]))
+                                    updated += 1
+                                else:
+                                    conn.execute("""INSERT INTO anniversary_parishioners
+                                        (household_name,email,phone,household_size,active,registered,
+                                        family_group,notes,external_family_id,created)
+                                        VALUES(?,?,?,1,?,?,?,?,?,?)""",
+                                                 (household_name, email, phone, 1 if active else 0,
+                                                  1 if registered else 0, family_group, notes,
+                                                  family_id, now))
+                                    added += 1
+                            conn.commit()
+                            message = f"Family list imported: {added} families added, {updated} updated"
+                            if skipped:
+                                message += f"; {skipped} invalid row(s) skipped"
+                            flash(message + ".", "ok")
+                            return redirect(url_for("anniversary_admin", section=admin_section))
                         parsed, skipped = [], 0
                         for row in source_rows:
-                            first_name = cell(row, "first_name", "first", "given_name")[:80]
-                            last_name = cell(row, "last_name", "last", "surname", "family_name")[:80]
-                            household_name = cell(row, "household_name", "name", "household")[:160]
-                            if not household_name and (first_name or last_name):
-                                household_name = " ".join(part for part in
-                                                          (first_name, last_name) if part)[:160]
+                            household_name = cell(row, "household_name", "family_name", "name", "household")[:160]
                             email = cell(row, "email", "email_address").lower()[:200]
                             digits = re.sub(r"\D", "", cell(row, "phone", "phone_number", "telephone"))
                             phone = (digits[-10:] if len(digits) >= 10 else digits)[:20]
@@ -7141,6 +8878,48 @@ def create_app(config=None):
                                   request.form.get("notes", "").strip()[:1000], parishioner_id))
                     conn.commit()
                     flash("Parish household saved.", "ok")
+            elif action in ("assign_member_ministry", "remove_member_ministry"):
+                member_id = int(request.form.get("member_id", 0))
+                member = conn.execute("""SELECT m.id,m.first_name,m.last_name,m.parishioner_id
+                    FROM anniversary_family_members m WHERE m.id=?""", (member_id,)).fetchone()
+                if not member:
+                    abort(404)
+                display_name = " ".join(
+                    part for part in (member["first_name"], member["last_name"]) if part)
+                ministry_id = int(request.form.get("ministry_id", 0))
+                ministry = conn.execute("""SELECT id,name FROM anniversary_ministries
+                    WHERE id=? AND active=1""", (ministry_id,)).fetchone()
+                if not ministry:
+                    abort(404)
+                if action == "assign_member_ministry":
+                    duplicate = conn.execute("""SELECT 1 FROM anniversary_member_ministries
+                        WHERE family_member_id=? AND ministry_id=?""",
+                                             (member_id, ministry_id)).fetchone()
+                    if duplicate:
+                        flash(f"{display_name} is already assigned to {ministry['name']}.",
+                              "error")
+                    else:
+                        conn.execute("""INSERT INTO anniversary_member_ministries
+                            (family_member_id,ministry_id,created) VALUES(?,?,?)""",
+                                     (member_id, ministry_id,
+                                      datetime.utcnow().isoformat(timespec="seconds")))
+                        conn.commit()
+                        flash(f"{display_name} was added to {ministry['name']}; "
+                              "the household now has ministry-family RSVP priority.", "ok")
+                else:
+                    cursor = conn.execute("""DELETE FROM anniversary_member_ministries
+                        WHERE family_member_id=? AND ministry_id=?""",
+                                          (member_id, ministry_id))
+                    conn.commit()
+                    if not cursor.rowcount:
+                        abort(404)
+                    flash(f"{display_name} was removed from {ministry['name']}.", "ok")
+                return redirect(url_for(
+                    "anniversary_admin", section="users",
+                    member_search=request.form.get("member_search", "").strip()[:100],
+                    ministry_id=request.form.get("member_ministry_filter", "").strip(),
+                    priority_only="1" if request.form.get("priority_only") else "",
+                    _anchor="ministry-member-directory"))
             elif action == "add_ministry":
                 name = request.form.get("name", "").strip()[:160]
                 if not name:
@@ -7214,48 +8993,162 @@ def create_app(config=None):
                              (int(request.form.get("idea_id", 0)),))
                 conn.commit()
                 flash("Ministry idea removed.", "ok")
+            elif action == "set_member_access":
+                member_id = int(request.form.get("member_id", 0))
+                access_level = request.form.get("access_level", "none")
+                member = conn.execute("""SELECT m.*, p.household_name
+                    FROM anniversary_family_members m
+                    JOIN anniversary_parishioners p ON p.id=m.parishioner_id
+                    WHERE m.id=?""", (member_id,)).fetchone()
+                if not member or access_level not in ("none", "anniversary"):
+                    abort(400)
+                display_name = " ".join(
+                    part for part in (member["first_name"], member["last_name"]) if part).strip()
+                if access_level == "none":
+                    if member["user_id"]:
+                        linked = conn.execute("SELECT role FROM users WHERE id=?",
+                                              (member["user_id"],)).fetchone()
+                        conn.execute("UPDATE users SET anniversary_access=0, logo_vote=0 WHERE id=?",
+                                     (member["user_id"],))
+                        conn.execute("DELETE FROM anniversary_user_areas WHERE user_id=?",
+                                     (member["user_id"],))
+                        if linked and linked["role"] == "anniversary":
+                            conn.execute("UPDATE users SET active=0 WHERE id=?",
+                                         (member["user_id"],))
+                    conn.execute("""UPDATE anniversary_family_members
+                        SET access_level='none' WHERE id=?""", (member_id,))
+                    conn.commit()
+                    flash(f"{display_name} now has no anniversary sign-in access.", "ok")
+                else:
+                    email = request.form.get("account_email", "").strip().lower()[:200]
+                    if not EMAIL_RE.match(email):
+                        flash("Enter a valid email address before granting anniversary access.", "error")
+                    else:
+                        linked_user = (conn.execute("SELECT * FROM users WHERE id=?",
+                                                    (member["user_id"],)).fetchone()
+                                       if member["user_id"] else None)
+                        user = conn.execute("""SELECT * FROM users
+                            WHERE username=? OR email=? ORDER BY id LIMIT 1""", (email, email)).fetchone()
+                        if linked_user and user and linked_user["id"] != user["id"]:
+                            flash("That member is already linked to a different anniversary account. Remove access before changing accounts.", "error")
+                        else:
+                            user = linked_user or user
+                            other_member = (conn.execute("""SELECT id FROM anniversary_family_members
+                                WHERE user_id=? AND id<>?""", (user["id"], member_id)).fetchone()
+                                            if user else None)
+                            if other_member:
+                                flash("That anniversary account is already linked to another imported member.", "error")
+                                return redirect(url_for("anniversary_admin", section="users",
+                                                        member_search=request.form.get("member_search", "").strip()[:100]))
+                            if user:
+                                user_id = user["id"]
+                                conn.execute("""UPDATE users SET username=?, email=?, display_name=?,
+                                    active=1, anniversary_access=1 WHERE id=?""",
+                                             (email, email, display_name or email, user_id))
+                            else:
+                                cursor = conn.execute("""INSERT INTO users
+                                    (username,email,display_name,pw_hash,role,must_reset,active,
+                                     anniversary_access)
+                                    VALUES(?,?,?,?,?,1,1,1)""",
+                                                      (email, email, display_name or email,
+                                                       generate_password_hash(secrets.token_urlsafe(24)),
+                                                       "anniversary"))
+                                user_id = cursor.lastrowid
+                            conn.execute("""UPDATE anniversary_family_members
+                                SET access_level='anniversary', user_id=? WHERE id=?""",
+                                         (user_id, member_id))
+                            conn.commit()
+                            user = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+                            if user["must_reset"]:
+                                sent, link = (invite_anniversary_user(user) if user["role"] == "anniversary"
+                                              else invite_user(user))
+                                flash("Anniversary access granted and invitation emailed to %s." % email if sent else
+                                      "Access was granted, but email was not sent (" +
+                                      (app.config.get("MAIL_ERROR") or "unknown reason") +
+                                      "). Copy this registration link and send it yourself: %s" % link,
+                                      "ok" if sent else "error")
+                            else:
+                                flash(f"Anniversary access added to {display_name}'s existing account.", "ok")
+                return redirect(url_for("anniversary_admin", section="users",
+                                        member_search=request.form.get("member_search", "").strip()[:100]))
             elif action in ("approve_anniversary_user", "deactivate_anniversary_user",
-                            "delete_anniversary_user"):
+                            "delete_anniversary_user", "save_anniversary_permissions"):
                 user_id = int(request.form.get("user_id", 0))
-                user = conn.execute("""SELECT * FROM users
-                    WHERE id=? AND role='anniversary'""", (user_id,)).fetchone()
+                user = conn.execute("""SELECT * FROM users WHERE id=?
+                    AND (role='anniversary' OR anniversary_access=1)""", (user_id,)).fetchone()
                 if not user:
                     abort(404)
-                if action == "approve_anniversary_user":
-                    conn.execute("UPDATE users SET active=1 WHERE id=?", (user_id,))
-                    flash(f"{user['display_name']} can now sign in to the anniversary site.", "ok")
+                if action == "save_anniversary_permissions":
+                    conn.execute("UPDATE users SET logo_vote=? WHERE id=?",
+                                 (1 if request.form.get("logo_vote") else 0, user_id))
+                    selected_areas = {
+                        area for area in request.form.getlist("anniversary_areas")
+                        if area in ANNIVERSARY_AREAS
+                    }
+                    conn.execute("DELETE FROM anniversary_user_areas WHERE user_id=?", (user_id,))
+                    conn.executemany("""INSERT INTO anniversary_user_areas(user_id,area)
+                        VALUES(?,?)""", [(user_id, area) for area in selected_areas])
+                    flash(f"{user['display_name']}'s Anniversary permissions were saved.", "ok")
+                elif action == "approve_anniversary_user":
+                    conn.execute("""UPDATE users SET active=1, anniversary_access=1, must_reset=1,
+                        pw_hash=? WHERE id=?""",
+                                 (generate_password_hash(secrets.token_urlsafe(24)), user_id))
+                    conn.execute("""UPDATE anniversary_family_members SET access_level='anniversary'
+                        WHERE user_id=?""", (user_id,))
+                    conn.commit()
+                    approved_user = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+                    sent, link = invite_anniversary_user(approved_user)
+                    flash((f"{user['display_name']} was approved and an access email was sent." if sent else
+                           f"{user['display_name']} was approved, but email was not sent. "
+                           f"Copy this registration link and send it yourself: {link}"),
+                          "ok" if sent else "error")
                 elif action == "deactivate_anniversary_user":
-                    conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
-                    flash(f"{user['display_name']} can no longer sign in.", "ok")
+                    conn.execute("""UPDATE users SET anniversary_access=0, logo_vote=0
+                        WHERE id=?""", (user_id,))
+                    if user["role"] == "anniversary":
+                        conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
+                    conn.execute("""UPDATE anniversary_family_members SET access_level='none'
+                        WHERE user_id=?""", (user_id,))
+                    conn.execute("DELETE FROM anniversary_user_areas WHERE user_id=?", (user_id,))
+                    flash(f"{user['display_name']} no longer has anniversary access.", "ok")
                 else:
+                    if user["role"] != "anniversary":
+                        abort(400)
                     conn.execute("DELETE FROM anniversary_votes WHERE user_id=?", (user_id,))
                     conn.execute("""UPDATE anniversary_ministry_ideas SET submitted_by=NULL
                         WHERE submitted_by=?""", (user_id,))
                     conn.execute("DELETE FROM tokens WHERE user_id=?", (user_id,))
+                    conn.execute("""UPDATE anniversary_family_members
+                        SET access_level='none', user_id=NULL WHERE user_id=?""", (user_id,))
+                    conn.execute("DELETE FROM anniversary_user_areas WHERE user_id=?", (user_id,))
                     conn.execute("DELETE FROM users WHERE id=?", (user_id,))
                     flash(f"{user['display_name']} was deleted from the anniversary user base.", "ok")
                 conn.commit()
             else:
                 abort(400)
-            return redirect(url_for("anniversary_admin"))
+            return redirect(url_for("anniversary_admin", section=admin_section))
 
-        events = conn.execute("""SELECT e.*,
-            (SELECT COUNT(*) FROM anniversary_rsvps r WHERE r.event_id=e.id) AS response_count,
-            (SELECT COALESCE(SUM(r.party_count),0) FROM anniversary_rsvps r
-             WHERE r.event_id=e.id) AS attendee_count,
-            (SELECT COUNT(*) FROM anniversary_waitlist w WHERE w.event_id=e.id) AS waitlist_count
-            FROM anniversary_events e ORDER BY e.event_date, e.position, e.id""").fetchall()
+        events = [dict(row) for row in conn.execute("""SELECT e.*,
+            COUNT(CASE WHEN r.status='approved' THEN 1 END) AS response_count,
+            COALESCE(SUM(CASE WHEN r.status='approved' THEN r.party_count ELSE 0 END),0) AS attendee_count,
+            COUNT(CASE WHEN r.status='pending' THEN 1 END) AS pending_count
+            FROM anniversary_events e LEFT JOIN anniversary_rsvps r ON r.event_id=e.id
+            GROUP BY e.id ORDER BY e.event_date, e.position, e.id""").fetchall()]
+        for event in events:
+            event["effective_rsvp_phase"] = effective_anniversary_rsvp_phase(event)
         rsvps = conn.execute("""SELECT r.*, e.event_date, e.title AS event_title
+            ,(SELECT GROUP_CONCAT(rm.member_name, ', ') FROM anniversary_rsvp_members rm
+              WHERE rm.rsvp_id=r.id) AS family_attendees
             FROM anniversary_rsvps r JOIN anniversary_events e ON e.id=r.event_id
             ORDER BY e.event_date, r.created DESC, r.id DESC""").fetchall()
-        waitlist = conn.execute("""SELECT w.*, e.event_date, e.title AS event_title,
-            1 + (SELECT COUNT(*) FROM anniversary_waitlist earlier
-                 WHERE earlier.event_id=w.event_id
-                 AND (earlier.created<w.created OR
-                      (earlier.created=w.created AND earlier.id<w.id))) AS queue_position
-            FROM anniversary_waitlist w JOIN anniversary_events e ON e.id=w.event_id
-            ORDER BY e.event_date, w.created, w.id""").fetchall()
-        concepts = results = teams = team_members = volunteer_slots = shift_signups = parishioners = ministries = ministry_ideas = anniversary_users = []
+        concepts = results = teams = team_members = volunteer_slots = shift_signups = parishioners = ministries = ministry_ideas = anniversary_users = member_results = []
+        member_search = request.args.get("member_search", "").strip()[:100]
+        try:
+            member_ministry_filter = int(request.args.get("ministry_id", "0"))
+        except ValueError:
+            member_ministry_filter = 0
+        priority_only = request.args.get("priority_only") == "1"
+        member_count = member_access_count = ministry_member_count = priority_household_count = 0
         results_public = False
         ballot_count = 0
         if g.user["role"] == "admin":
@@ -7287,11 +9180,69 @@ def create_app(config=None):
                 s.shift_date, s.start_time, x.name, x.id""").fetchall()
             parishioners = conn.execute("""SELECT p.*,
                 (SELECT COUNT(*) FROM anniversary_rsvps r WHERE r.parishioner_id=p.id) AS rsvp_count
-                ,(SELECT COUNT(*) FROM anniversary_parishioner_sources s
-                  WHERE s.parishioner_id=p.id AND s.source_system='food_pantry'
-                  AND s.active=1) AS food_pantry_volunteer_count
-                FROM anniversary_parishioners p ORDER BY p.active DESC,
-                COALESCE(NULLIF(p.last_name,''),p.household_name),p.first_name,p.id""").fetchall()
+                FROM anniversary_parishioners p ORDER BY p.active DESC, p.household_name, p.id""").fetchall()
+            member_count = conn.execute("SELECT COUNT(*) FROM anniversary_family_members").fetchone()[0]
+            member_access_count = conn.execute("""SELECT COUNT(*) FROM anniversary_family_members
+                WHERE access_level='anniversary'""").fetchone()[0]
+            ministry_member_count = conn.execute("""SELECT COUNT(DISTINCT mm.family_member_id)
+                FROM anniversary_member_ministries mm
+                JOIN anniversary_family_members m ON m.id=mm.family_member_id
+                JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+                WHERE m.active=1 AND m.registered=1 AND ministry.active=1""").fetchone()[0]
+            priority_household_count = conn.execute("""SELECT COUNT(DISTINCT m.parishioner_id)
+                FROM anniversary_family_members m
+                WHERE m.active=1 AND m.registered=1
+                AND EXISTS (
+                    SELECT 1 FROM anniversary_member_ministries mm
+                    JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+                    WHERE mm.family_member_id=m.id AND ministry.active=1
+                )""").fetchone()[0]
+            if member_search or member_ministry_filter or priority_only:
+                like = "%" + member_search.lower() + "%"
+                phone = normalized_anniversary_phone(member_search)
+                member_results = conn.execute("""SELECT m.*, p.household_name,
+                    u.active AS user_active, u.must_reset AS user_must_reset,
+                    (SELECT GROUP_CONCAT(ministry.name, ', ')
+                     FROM anniversary_member_ministries mm
+                     JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+                     WHERE mm.family_member_id=m.id) AS ministry_assignments,
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM anniversary_family_members priority_member
+                        JOIN anniversary_member_ministries mm
+                            ON mm.family_member_id=priority_member.id
+                        JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+                        WHERE priority_member.parishioner_id=m.parishioner_id
+                        AND priority_member.active=1 AND priority_member.registered=1
+                        AND ministry.active=1
+                    ) THEN 1 ELSE 0 END AS ministry_priority,
+                    (SELECT GROUP_CONCAT(t.name, ', ') FROM anniversary_team_members tm
+                     JOIN anniversary_teams t ON t.id=tm.team_id
+                     WHERE tm.family_member_id=m.id AND tm.status<>'declined') AS team_assignments,
+                    (SELECT GROUP_CONCAT(s.title, ', ') FROM anniversary_shift_signups x
+                     JOIN anniversary_volunteer_slots s ON s.id=x.slot_id
+                     WHERE x.family_member_id=m.id AND x.status<>'declined') AS event_assignments
+                    FROM anniversary_family_members m
+                    JOIN anniversary_parishioners p ON p.id=m.parishioner_id
+                    LEFT JOIN users u ON u.id=m.user_id
+                    WHERE (?='' OR lower(m.first_name || ' ' || m.last_name) LIKE ?
+                       OR lower(m.email) LIKE ? OR lower(p.household_name) LIKE ?
+                       OR (?<>'' AND (m.home_phone LIKE ? OR m.mobile_phone LIKE ?)))
+                    AND (?=0 OR EXISTS (
+                        SELECT 1 FROM anniversary_member_ministries mm
+                        WHERE mm.family_member_id=m.id AND mm.ministry_id=?))
+                    AND (?=0 OR EXISTS (
+                        SELECT 1 FROM anniversary_family_members priority_member
+                        JOIN anniversary_member_ministries mm
+                            ON mm.family_member_id=priority_member.id
+                        JOIN anniversary_ministries ministry ON ministry.id=mm.ministry_id
+                        WHERE priority_member.parishioner_id=m.parishioner_id
+                        AND priority_member.active=1 AND priority_member.registered=1
+                        AND ministry.active=1))
+                    ORDER BY m.active DESC, m.registered DESC, m.last_name, m.first_name, m.id
+                    LIMIT 100""", (member_search, like, like, like, phone,
+                                   "%" + phone + "%", "%" + phone + "%",
+                                   member_ministry_filter, member_ministry_filter,
+                                   1 if priority_only else 0)).fetchall()
             ministries = conn.execute("""SELECT m.*,
                 (SELECT COUNT(*) FROM anniversary_ministry_ideas i
                  WHERE i.ministry_id=m.id AND i.status='pending') AS pending_count
@@ -7302,8 +9253,10 @@ def create_app(config=None):
                 m.position, m.name, i.created, i.id""").fetchall()
             anniversary_users = conn.execute("""SELECT u.*,
                 (SELECT COUNT(*) FROM anniversary_votes v WHERE v.user_id=u.id) AS vote_count,
-                (SELECT COUNT(*) FROM anniversary_ministry_ideas i WHERE i.submitted_by=u.id) AS idea_count
-                FROM users u WHERE u.role='anniversary'
+                (SELECT COUNT(*) FROM anniversary_ministry_ideas i WHERE i.submitted_by=u.id) AS idea_count,
+                (SELECT GROUP_CONCAT(a.area) FROM anniversary_user_areas a
+                 WHERE a.user_id=u.id) AS anniversary_areas
+                FROM users u WHERE u.role='anniversary' OR u.anniversary_access=1
                 ORDER BY u.active, u.display_name, u.username""").fetchall()
         return render_template("anniversary_admin.html", events=events, rsvps=rsvps, waitlist=waitlist,
                                concepts=concepts,
@@ -7311,7 +9264,14 @@ def create_app(config=None):
                                teams=teams, team_members=team_members, volunteer_slots=volunteer_slots,
                                shift_signups=shift_signups, parishioners=parishioners,
                                ministries=ministries, ministry_ideas=ministry_ideas,
-                               anniversary_users=anniversary_users)
+                               anniversary_users=anniversary_users, member_search=member_search,
+                               member_results=member_results, member_count=member_count,
+                               member_access_count=member_access_count,
+                               member_ministry_filter=member_ministry_filter,
+                               priority_only=priority_only,
+                               ministry_member_count=ministry_member_count,
+                               priority_household_count=priority_household_count,
+                               admin_section=admin_section)
 
     @app.route("/admin/anniversary/rsvps")
     @need("admin", "editor")
@@ -7397,9 +9357,13 @@ def create_app(config=None):
                 email = request.form.get("username", "").strip().lower()
                 if role in ROLES and EMAIL_RE.match(email):
                     try:
-                        cur = conn.execute("""INSERT INTO users(username,email,display_name,pw_hash,role,must_reset)
-                            VALUES(?,?,?,?,?,1)""", (email, email, request.form.get("display_name", "").strip() or email,
-                                                  generate_password_hash(secrets.token_urlsafe(24)), role))
+                        anniversary_access = 1 if role == "anniversary" or request.form.get("anniversary_access") else 0
+                        logo_vote = 1 if anniversary_access and request.form.get("logo_vote") else 0
+                        cur = conn.execute("""INSERT INTO users(username,email,display_name,pw_hash,role,
+                            must_reset,anniversary_access,logo_vote) VALUES(?,?,?,?,?,1,?,?)""",
+                                           (email, email, request.form.get("display_name", "").strip() or email,
+                                            generate_password_hash(secrets.token_urlsafe(24)), role,
+                                            anniversary_access, logo_vote))
                         if role == "contributor":
                             for sid in request.form.getlist("sections"):
                                 conn.execute("INSERT OR IGNORE INTO user_sections VALUES(?,?)",
@@ -7455,6 +9419,8 @@ def create_app(config=None):
                 else:
                     conn.execute("DELETE FROM user_sections WHERE user_id=?", (uid,))
                     conn.execute("DELETE FROM tokens WHERE user_id=?", (uid,))
+                    conn.execute("""UPDATE anniversary_family_members
+                        SET access_level='none', user_id=NULL WHERE user_id=?""", (uid,))
                     conn.execute("DELETE FROM users WHERE id=?", (uid,))
                     flash("%s was deleted." % target["display_name"], "ok")
             elif action == "setemail":
@@ -7468,8 +9434,17 @@ def create_app(config=None):
                     flash("Enter a valid email address.", "error")
             elif action == "role":
                 uid = int(request.form["uid"])
-                if request.form.get("role") in ROLES and uid != g.user["id"]:
-                    conn.execute("UPDATE users SET role=? WHERE id=?", (request.form["role"], uid))
+                new_role = request.form.get("role")
+                if new_role in ROLES and uid != g.user["id"]:
+                    anniversary_access = 1 if new_role == "anniversary" or request.form.get("anniversary_access") else 0
+                    logo_vote = 1 if anniversary_access and request.form.get("logo_vote") else 0
+                    conn.execute("""UPDATE users SET role=?, anniversary_access=?, logo_vote=?
+                        WHERE id=?""", (new_role, anniversary_access, logo_vote, uid))
+                    conn.execute("""UPDATE anniversary_family_members SET access_level=?
+                        WHERE user_id=?""",
+                                 ("anniversary" if anniversary_access else "none", uid))
+                    if not anniversary_access:
+                        conn.execute("DELETE FROM anniversary_user_areas WHERE user_id=?", (uid,))
                 conn.execute("DELETE FROM user_sections WHERE user_id=?", (uid,))
                 for sid in request.form.getlist("sections"):
                     conn.execute("INSERT OR IGNORE INTO user_sections VALUES(?,?)", (uid, int(sid)))

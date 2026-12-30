@@ -1,0 +1,303 @@
+{% extends "anniversary_base.html" %}{% block title %}Historical Photo Gallery{% endblock %}
+{% block content %}
+<div class="anniversary-page anniversary-subpage">
+  <header class="anniversary-page-title">
+    <p class="eyebrow">History gathering area</p>
+    <h1>{{ 'Import & Manage Photos' if manage else 'Historical Photo Gallery' }}</h1>
+    <p>{{ 'Upload photographs, synchronize iCloud, assign categories, and prepare private drafts for publication.' if manage else 'Browse and search verified photographs, dates, captions, and categories.' }}</p>
+    {% if manage %}
+    <p><a class="btn secondary" href="{{ url_for('anniversary_history_photos') }}">View published photos</a></p>
+    {% elif can_contribute_history('photos') %}
+    <p><a class="btn" href="{{ url_for('anniversary_history_photos_import_page') }}">Import or manage photos</a></p>
+    {% endif %}
+  </header>
+
+  <form method="get" class="history-search">
+    <label for="photo-search">Search photos</label>
+    <input id="photo-search" name="q" type="search" maxlength="200" value="{{ q }}"
+      placeholder="Title, description, caption, or source">
+    <label for="photo-sort">Sort by</label>
+    <select id="photo-sort" name="sort">
+      <option value="display" {{ 'selected' if sort == 'display' }}>Gallery order</option>
+      <option value="date_desc" {{ 'selected' if sort == 'date_desc' }}>Photo date: newest first</option>
+      <option value="date_asc" {{ 'selected' if sort == 'date_asc' }}>Photo date: oldest first</option>
+      <option value="recent" {{ 'selected' if sort == 'recent' }}>Recently added</option>
+      <option value="category" {{ 'selected' if sort == 'category' }}>Category: A to Z</option>
+      <option value="title" {{ 'selected' if sort == 'title' }}>Title: A to Z</option>
+    </select>
+    {% if section %}<input type="hidden" name="section" value="{{ section }}">{% endif %}
+    {% if favorites_only %}<input type="hidden" name="favorites" value="1">{% endif %}
+    <button class="btn secondary">Apply</button>
+    {% if q %}<a class="btn secondary" href="{{ url_for(request.endpoint, section=section, sort=sort, favorites='1' if favorites_only else None) }}">Clear</a>{% endif %}
+  </form>
+
+  <nav class="history-section-nav" aria-label="Photo categories">
+    <a class="btn {{ '' if not section and not favorites_only else 'secondary' }}" href="{{ url_for(request.endpoint, q=q, sort=sort) }}">All photos</a>
+    {% for item in sections %}
+    <a class="btn {{ '' if section == item.id|string else 'secondary' }}"
+      href="{{ url_for(request.endpoint, section=item.id, q=q, sort=sort) }}">{{ item.name }} ({{ item.photo_count }})</a>
+    {% endfor %}
+    <a class="btn {{ '' if section == 'none' else 'secondary' }}" href="{{ url_for(request.endpoint, section='none', q=q, sort=sort) }}">Unorganized</a>
+    {% if can_contribute_history('photos') and not manage %}
+    <a class="btn {{ '' if favorites_only else 'secondary' }}" href="{{ url_for(request.endpoint, favorites=1, q=q, sort=sort) }}">★ My favorites</a>
+    {% endif %}
+  </nav>
+
+  {% if manage %}
+  <section class="history-contribute" aria-labelledby="photo-contribute-title">
+    <h2 id="photo-contribute-title">Contribute photographs</h2>
+    <form method="post" action="{{ url_for('anniversary_history_photo_upload') }}" enctype="multipart/form-data">
+      <input type="hidden" name="csrf" value="{{ csrf() }}">
+      <label for="history-photos">Photo files</label>
+      <input id="history-photos" name="history_photos" type="file"
+        accept="image/jpeg,image/png,image/gif,image/webp,image/tiff" multiple required>
+      <p class="small">Choose up to 100 JPG, PNG, GIF, WebP, or TIFF files. They are resized for the website and submitted as private drafts.</p>
+      {% if sections %}
+      <label for="new-photo-section">Place in a category (optional)</label>
+      <select id="new-photo-section" name="section_id">
+        <option value="">Unorganized</option>
+        {% for item in sections if item.active %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+      </select>
+      {% endif %}
+      <label for="history-source">Shared source note (optional)</label>
+      <input id="history-source" name="source" type="text" maxlength="500"
+        placeholder="Album, donor, archive, or collection">
+      <p><button class="btn">Submit photos for review</button></p>
+    </form>
+  </section>
+  {% elif not g.user %}
+  <p class="anniversary-contribution-note"><a href="{{ url_for('login', next=request.path) }}">Sign in</a> with approved Anniversary access to contribute photographs and save favorites.</p>
+  {% endif %}
+
+  {% if manage and g.user.role == 'admin' %}
+  <details class="history-section-manager">
+    <summary>Import new photos from iCloud</summary>
+    <p id="icloud-sync-status" class="anniversary-contribution-note" aria-live="polite">
+      {% if icloud_sync_status.state in ('queued', 'running') %}
+      Import in progress{% if icloud_sync_status.total is defined %}: {{ icloud_sync_status.processed }} of {{ icloud_sync_status.total }} photos checked{% else %} for up to {{ icloud_sync_status.limit }} photos{% endif %}. You may leave this page while it runs.
+      {% elif icloud_sync_status.state == 'complete' %}
+      Last import finished: {{ icloud_sync_status.added }} added, {{ icloud_sync_status.existing }} already imported, and {{ icloud_sync_status.unmatched }} unmatched.
+      {% elif icloud_sync_status.state == 'error' %}
+      Last import failed: {{ icloud_sync_status.message }}
+      {% else %}
+      No iCloud import is currently running.
+      {% endif %}
+    </p>
+    <form method="post" action="{{ url_for('anniversary_history_icloud_sync') }}">
+      <input type="hidden" name="csrf" value="{{ csrf() }}">
+      <label for="icloud-album-url">Public iCloud Shared Album link</label>
+      <input id="icloud-album-url" name="album_url" type="url" maxlength="1000"
+        value="{{ icloud_album }}" placeholder="https://www.icloud.com/sharedalbum/#..." required>
+      <label for="icloud-photo-limit">Maximum new photos for this import</label>
+      <input id="icloud-photo-limit" name="limit" type="number" min="1" max="250" value="100">
+      <label>
+        <input name="include_unorganized" type="checkbox" value="1" checked>
+        Import all new photos, including photos whose captions do not match a category
+      </label>
+      <p class="small">Birthday, anniversary, Communion, and Confirmation captions are categorized automatically. Other photos are imported as unorganized private drafts so recent photos are not skipped. All new photos remain private until you review and publish them.</p>
+      <button id="icloud-sync-start" class="btn" {{ 'disabled' if icloud_sync_status.state in ('queued', 'running') }}>
+        Start iCloud import
+      </button>
+    </form>
+  </details>
+  <details class="history-section-manager">
+    <summary>Manage photo categories</summary>
+    <form method="post" action="{{ url_for('anniversary_history_sections') }}">
+      <input type="hidden" name="csrf" value="{{ csrf() }}">
+      <input type="hidden" name="action" value="add">
+      <label for="new-history-section">New category name</label>
+      <input id="new-history-section" name="name" type="text" maxlength="80" required>
+      <button class="btn">Create section</button>
+    </form>
+    {% for item in sections %}
+    <form method="post" action="{{ url_for('anniversary_history_sections') }}">
+      <input type="hidden" name="csrf" value="{{ csrf() }}">
+      <input type="hidden" name="section_id" value="{{ item.id }}">
+      <label for="section-name-{{ item.id }}">Category name</label>
+      <input id="section-name-{{ item.id }}" name="name" type="text" maxlength="80" value="{{ item.name }}" required>
+      <label for="section-description-{{ item.id }}">Description (optional)</label>
+      <input id="section-description-{{ item.id }}" name="description" type="text" maxlength="500" value="{{ item.description }}">
+      <label for="section-position-{{ item.id }}">Order</label>
+      <input id="section-position-{{ item.id }}" name="position" type="number" value="{{ item.position }}">
+      <label><input name="active" type="checkbox" value="1" {{ 'checked' if item.active }}> Available</label>
+      <button class="btn" name="action" value="save">Save</button>
+      <button class="btn danger" name="action" value="remove"
+        onclick="return confirm('Remove this category? Its photos will remain available in any other selected categories.');">Remove</button>
+    </form>
+    {% endfor %}
+  </details>
+  {% endif %}
+
+  {% if manage and g.user.role == 'admin' %}
+  <form id="history-photo-bulk-publish" class="history-bulk-publish" method="post"
+    action="{{ url_for('anniversary_history_photos_publish_selected') }}">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <label>
+      <input id="history-select-all-unpublished" type="checkbox">
+      Select all unpublished
+    </label>
+    <button class="btn">Publish selected</button>
+    <button class="btn secondary"
+      formaction="{{ url_for('anniversary_history_photos_download_selected') }}">Download selected (.zip)</button>
+    <button class="btn danger" formaction="{{ url_for('anniversary_history_photos_delete_selected') }}"
+      onclick="return confirm('Permanently delete all selected photos?');">Delete selected</button>
+    <span id="history-selected-count" aria-live="polite">0 selected</span>
+  </form>
+  {% endif %}
+
+  <section class="history-photo-gallery" aria-label="Historical photographs">
+    {% for photo in photos %}
+    <figure class="{{ 'history-draft' if not photo.published }}">
+      <button type="button" class="photo-zoom history-photo-zoom"
+        data-src="{{ url_for('anniversary_history_photo', photo_id=photo.id) }}"
+        data-name="{{ photo.alt or photo.title or 'Imported historical photo awaiting description' }}"
+        aria-label="Preview {{ photo.title or 'historical photo' }} at full size">
+        <img src="{{ url_for('anniversary_history_photo', photo_id=photo.id) }}"
+          alt="{{ photo.alt or photo.title or 'Imported historical photo awaiting description' }}" loading="lazy">
+      </button>
+      {% if not photo.published %}<p class="history-status">Private draft awaiting review</p>{% endif %}
+      {% if not manage %}
+      <figcaption>
+        <strong>{{ photo.title }}</strong>
+        {% if photo.photo_date %}<time datetime="{{ photo.photo_date }}">{{ long_date(photo.photo_date) }}</time>{% endif %}
+        {% if photo.caption %}<span>{{ photo.caption }}</span>{% endif %}
+        {% if photo.section_names %}<small>Categories: {{ photo.section_names }}</small>{% endif %}
+        {% if photo.source %}<small>Source: {{ photo.source }}</small>{% endif %}
+        <small class="history-photo-origin">
+          Photo origin: {{ 'iCloud Shared Album' if photo.uploaded_by == 'icloud-sync' else 'Manual upload' }}
+        </small>
+        <a class="btn secondary" href="{{ url_for('anniversary_history_photo', photo_id=photo.id, download=1) }}">
+          Download photo
+        </a>
+      </figcaption>
+      {% else %}
+      <figcaption>
+        {% if g.user.role == 'admin' %}
+        <label class="history-photo-publish-choice">
+          <input type="checkbox" form="history-photo-bulk-publish" name="photo_ids" value="{{ photo.id }}"
+            data-unpublished="{{ 'true' if not photo.published else 'false' }}">
+          Select photo
+        </label>
+        {% endif %}
+        <p class="history-photo-origin">
+          Photo origin: {{ 'iCloud Shared Album' if photo.uploaded_by == 'icloud-sync' else 'Manual upload' }}
+        </p>
+        <p><a class="btn secondary" href="{{ url_for('anniversary_history_photo', photo_id=photo.id, download=1) }}">
+          Download photo
+        </a></p>
+        <form method="post" action="{{ url_for('anniversary_history_photo_save', photo_id=photo.id) }}">
+          <input type="hidden" name="csrf" value="{{ csrf() }}">
+          <label for="photo-title-{{ photo.id }}">Photo title</label>
+          <input id="photo-title-{{ photo.id }}" name="title" type="text" maxlength="160" value="{{ photo.title }}" required>
+          <label for="photo-alt-{{ photo.id }}">Alternative text</label>
+          <textarea id="photo-alt-{{ photo.id }}" name="alt" maxlength="500" rows="3">{{ photo.alt }}</textarea>
+          <label for="photo-caption-{{ photo.id }}">Public caption</label>
+          <textarea id="photo-caption-{{ photo.id }}" name="caption" maxlength="2000" rows="4">{{ photo.caption }}</textarea>
+          <label for="photo-date-{{ photo.id }}">Photo date (optional)</label>
+          <input id="photo-date-{{ photo.id }}" name="photo_date" type="date" value="{{ photo.photo_date }}">
+          <label for="photo-source-{{ photo.id }}">Source or credit (optional)</label>
+          <input id="photo-source-{{ photo.id }}" name="source" type="text" maxlength="500" value="{{ photo.source }}">
+          <fieldset class="history-photo-categories">
+            <legend>Categories</legend>
+            {% set selected_categories = (photo.section_ids or '').split(',') %}
+            {% for item in sections if item.active %}
+            <label>
+              <input name="section_ids" type="checkbox" value="{{ item.id }}"
+                {{ 'checked' if item.id|string in selected_categories }}>
+              {{ item.name }}
+            </label>
+            {% endfor %}
+            {% if g.user.role == 'admin' %}
+            <label for="photo-new-category-{{ photo.id }}">Add another category</label>
+            <input id="photo-new-category-{{ photo.id }}" name="new_category" type="text"
+              maxlength="80" placeholder="Enter a new category name">
+            {% endif %}
+          </fieldset>
+          {% if g.user.role == 'admin' %}
+          <label for="photo-position-{{ photo.id }}">Display order</label>
+          <input id="photo-position-{{ photo.id }}" name="position" type="number" value="{{ photo.position }}">
+          <label><input name="published" type="checkbox" value="1" {{ 'checked' if photo.published }}> Published</label>
+          {% endif %}
+          <p><button class="btn">Save photo</button></p>
+        </form>
+        {% if g.user.role == 'admin' %}
+        <form method="post" action="{{ url_for('anniversary_history_photo_delete', photo_id=photo.id) }}"
+          onsubmit="return confirm('Permanently delete this historical photo?');">
+          <input type="hidden" name="csrf" value="{{ csrf() }}">
+          <button class="btn danger">Delete photo</button>
+        </form>
+        {% endif %}
+      </figcaption>
+      {% endif %}
+      {% if not manage and photo.published and can_contribute_history('photos') %}
+      <form class="history-favorite" method="post" action="{{ url_for('anniversary_history_photo_favorite', photo_id=photo.id) }}">
+        <input type="hidden" name="csrf" value="{{ csrf() }}">
+        <input type="hidden" name="back" value="{{ request.full_path }}">
+        <button class="btn secondary" aria-pressed="{{ 'true' if photo.favorite else 'false' }}">
+          {{ '★ Favorited' if photo.favorite else '☆ Add favorite' }}
+        </button>
+      </form>
+      {% endif %}
+    </figure>
+    {% else %}
+    <p>No photographs matched this view yet.</p>
+    {% endfor %}
+  </section>
+  {% set photo_zoom_link_text = "Open full size" %}
+  {% include "_photo_zoom.html" %}
+  {% if manage and g.user.role == 'admin' %}
+  <script>
+  (function () {
+    var selectAll = document.getElementById('history-select-all-unpublished');
+    var choices = [].slice.call(document.querySelectorAll('input[name="photo_ids"][form="history-photo-bulk-publish"]'));
+    var unpublished = choices.filter(function (choice) { return choice.dataset.unpublished === 'true'; });
+    var count = document.getElementById('history-selected-count');
+    function update() {
+      var selected = choices.filter(function (choice) { return choice.checked; }).length;
+      var selectedUnpublished = unpublished.filter(function (choice) { return choice.checked; }).length;
+      count.textContent = selected + ' selected';
+      selectAll.checked = unpublished.length > 0 && selectedUnpublished === unpublished.length;
+      selectAll.indeterminate = selectedUnpublished > 0 && selectedUnpublished < unpublished.length;
+    }
+    selectAll.addEventListener('change', function () {
+      unpublished.forEach(function (choice) { choice.checked = selectAll.checked; });
+      update();
+    });
+    choices.forEach(function (choice) { choice.addEventListener('change', update); });
+    update();
+
+    var statusBox = document.getElementById('icloud-sync-status');
+    var startButton = document.getElementById('icloud-sync-start');
+    if (!statusBox) return;
+    function showStatus(status) {
+      if (status.state === 'queued' || status.state === 'running') {
+        var progress = status.total === undefined
+          ? 'for up to ' + status.limit + ' photos'
+          : status.processed + ' of ' + status.total + ' photos checked';
+        statusBox.textContent = 'Import in progress: ' + progress +
+          '. You may leave this page while it runs.';
+        window.setTimeout(checkStatus, 3000);
+      } else if (status.state === 'complete') {
+        window.location.reload();
+      } else if (status.state === 'error') {
+        window.location.reload();
+      } else if (startButton) {
+        startButton.disabled = false;
+      }
+    }
+    function checkStatus() {
+      fetch({{ url_for('anniversary_history_icloud_status')|tojson }}, {
+        headers: {'Accept': 'application/json'}
+      }).then(function (response) {
+        if (!response.ok) throw new Error('Status unavailable');
+        return response.json();
+      }).then(showStatus).catch(function () {
+        window.setTimeout(checkStatus, 5000);
+      });
+    }
+    {% if icloud_sync_status.state in ('queued', 'running') %}checkStatus();{% endif %}
+  })();
+  </script>
+  {% endif %}
+</div>
+{% endblock %}

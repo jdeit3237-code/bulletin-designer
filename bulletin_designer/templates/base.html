@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Bulletin Designer{% endblock %} - St. Peter the Fisherman</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='20261230b') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='20261212-3') }}">
 {% if font_css %}<style>{{ font_css }}</style>{% endif %}
 </head>
 <body{% block body_attrs %}{% if b is defined and b and b.sunday %} class="{{ theme_classes(b) }}"{% endif %}{% endblock %}>
@@ -12,8 +12,7 @@
 {% block site_header %}
 <header class="site" role="banner">
   <nav aria-label="Main">
-    <a class="brand" href="{{ url_for('dashboard') if g.user else url_for('anniversary') }}"><img src="{{ url_for('static', filename='logo-white.png') }}" alt="St. Peter the Fisherman Catholic Parish"></a>
-    <a href="{{ url_for('anniversary') }}">65th Anniversary</a>
+    <a class="brand" href="{{ url_for('dashboard') if g.user else url_for('login') }}"><img src="{{ url_for('static', filename='logo-white.png') }}" alt="St. Peter the Fisherman Catholic Parish"></a>
     {% if g.user %}
       {% if g.user.role == 'anniversary' %}
       <a href="{{ url_for('anniversary_graphics') }}">Graphics voting</a>
@@ -21,7 +20,7 @@
       <a href="{{ url_for('password') }}">My account</a>
       {% elif g.user.role == 'choir' %}<a href="{{ url_for('choir_find') }}">Choir music</a>{% else %}
       <a href="{{ url_for('dashboard') }}">Bulletins</a>
-      {% if g.user.role in ('admin','editor') %}<a href="{{ url_for('anniversary_rsvp_roster') }}">RSVP Roster</a><a href="{{ url_for('anniversary_admin') }}">Anniversary Admin</a><a href="{{ url_for('users') }}">Users</a>{% endif %}{% if g.user.role == 'admin' %}<a href="{{ url_for('sections_admin') }}">Sections</a>{% endif %}
+      {% if g.user.role in ('admin','editor') %}<a href="{{ url_for('users') }}">Users</a>{% endif %}{% if g.user.role == 'admin' %}<a href="{{ url_for('sections_admin') }}">Sections</a>{% endif %}
       {% if has_area('library') %}<a href="{{ url_for('library') }}">Photo library</a>{% endif %}
       {% if has_area('browse') %}<a href="{{ url_for('library_browse') }}">Browse photos</a>{% endif %}
       {% if has_area('ads') %}<a href="{{ url_for('ads') }}">Advertisements</a>{% endif %}
@@ -36,6 +35,7 @@
       {% endif %}
       {% if g.user and g.user.role == 'admin' %}<a href="{{ url_for('fonts') }}">Fonts</a>{% endif %}
       {% if g.user and g.user.role in ('admin','editor') %}<a href="{{ url_for('notes', page=request.path) }}">Notes to admin</a>{% endif %}
+      <a class="back-to-anniversary" href="{{ url_for('anniversary') }}">Visit the 65th Anniversary page</a>
       <span>{{ g.user.display_name }} ({{ g.user.role }})</span>
       <form class="inline" method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ csrf() }}"><button>Sign out</button></form>
     {% else %}

@@ -1,10 +1,11 @@
 import io
+import json
 import os
 import re
 import sqlite3
 import sys
-import threading
-from concurrent.futures import ThreadPoolExecutor
+import zipfile
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -25,10 +26,15 @@ def app(tmp_path, monkeypatch):
     return a
 
 
-def register_user(app, admin, email, role, sections=None):
+def register_user(app, admin, email, role, sections=None, anniversary_access=False,
+                  logo_vote=False):
     data = {"action": "create", "username": email, "role": role, "csrf": tok(admin, "/admin/users")}
     if sections:
         data["sections"] = sections
+    if anniversary_access:
+        data["anniversary_access"] = "1"
+    if logo_vote:
+        data["logo_vote"] = "1"
     admin.post("/admin/users", data=data)
     link = re.search(r"http\S*/register/\S+", app.outbox[-1][2]).group(0)
     u = app.test_client()
@@ -80,7 +86,7 @@ def test_anniversary_page_is_public_with_seeded_events(app):
     assert "Wednesday, January 13, 2027" in page.text
     assert "Friday, May 21, 2027" in page.text
     assert page.text.count("RSVP for this event") == 2
-    assert "History &amp; Photos" in page.text
+    assert ">Stories</a>" in page.text and ">Photos</a>" in page.text
     assert "Back to Bulletin" in page.text
     assert "anniversary/logo-concept-2.png" in page.text
     assert 'class="anniversary-header"' in page.text
@@ -88,29 +94,91 @@ def test_anniversary_page_is_public_with_seeded_events(app):
     rsvp = client.get("/65th-anniversary/rsvp")
     graphics = client.get("/65th-anniversary/graphics")
     history = client.get("/65th-anniversary/history")
+    stories = client.get("/65th-anniversary/history/stories")
+    photos = client.get("/65th-anniversary/history/photos")
     ministries = client.get("/65th-anniversary/ministries")
-    assert rsvp.status_code == graphics.status_code == history.status_code == ministries.status_code == 200
-    assert rsvp.text.count("<form") == 4
-    assert "How to register" in rsvp.text
-    assert "Joanne Deithorn" in rsvp.text and "561-389-6660" in rsvp.text
-    assert "anniversary-rsvp-header.webp" in rsvp.text
+    assert rsvp.status_code == graphics.status_code == history.status_code == stories.status_code == photos.status_code == ministries.status_code == 200
+    assert rsvp.text.count("<form") == 2
     assert "Concept 1" in graphics.text and "Concept 2" in graphics.text and "Concept 3" in graphics.text
     assert "anniversary/logo-concept-1.png" in graphics.text
     assert "anniversary/logo-concept-2.png" in graphics.text
     assert "anniversary/logo-concept-3.png" in graphics.text
-    assert "Historical photo gallery" in history.text
-    assert "No historical claims will be published" in history.text
+    assert "Parish History Gathering" in history.text
+    assert "Historical Stories &amp; Milestones" in history.text
+    assert "Historical Photo Gallery" in history.text
+    assert "Search stories" in stories.text
+    assert ">Historical stories</h2>" not in stories.text
+    assert 'class="history-story-list history-story-grid"' in stories.text
+    assert "Search photos" in photos.text
     assert "throughout 2027" in page.text
     assert "Music" in ministries.text and "Knights of Columbus" in ministries.text
 
 
 def test_anniversary_header_does_not_replace_bulletin_header(app):
     public = app.test_client()
-    assert 'class="anniversary-header"' in public.get("/65th-anniversary/history").text
+    public_page = public.get("/65th-anniversary/history").text
+    assert 'class="anniversary-header"' in public_page
+    assert ">Sign out</button>" not in public_page
     admin = setup_admin(app)
+    anniversary_admin = admin.get("/65th-anniversary/admin")
+    assert anniversary_admin.status_code == 200
+    assert 'class="anniversary-header"' in anniversary_admin.text
+    assert 'aria-current=page' in anniversary_admin.text
+    assert ">Sign out</button>" in anniversary_admin.text
+    assert 'action="/logout"' in anniversary_admin.text
+    assert "Users &amp; Members" in anniversary_admin.text
+    users_admin = admin.get("/65th-anniversary/admin/users")
+    assert "Assign members to ministries" in users_admin.text
+    assert "<h2>Events</h2>" not in users_admin.text
+    events_admin = admin.get("/65th-anniversary/admin/events")
+    assert "<h2>Events</h2>" in events_admin.text
+    assert "Member access directory" not in events_admin.text
+    assert "Teams, assigned members" in admin.get("/65th-anniversary/admin/volunteers").text
+    assert "Logo concepts and private voting results" in admin.get("/65th-anniversary/admin/graphics").text
     dashboard = admin.get("/").text
     assert 'class="site"' in dashboard
     assert 'class="anniversary-header"' not in dashboard
+    assert "Parish celebration" not in dashboard
+    assert "Manage anniversary" not in dashboard
+    assert dashboard.count('href="/65th-anniversary"') == 1
+    assert dashboard.index("Bulletins") < dashboard.index("Visit the 65th Anniversary page")
+    assert dashboard.index("Visit the 65th Anniversary page") < dashboard.index("Weekly bulletins")
+
+
+def test_anniversary_admin_can_enable_rsvp_only_mode(app):
+    admin = setup_admin(app)
+    enabled = admin.post("/65th-anniversary/admin", data={
+        "action": "rsvp_only_mode", "enabled": "1",
+        "csrf": tok(admin, "/65th-anniversary/admin"),
+    }, follow_redirects=True)
+    assert "RSVP-only mode enabled" in enabled.text
+    assert 'name="enabled" value="1" checked' in enabled.text
+
+    public = app.test_client()
+    rsvp = public.get("/65th-anniversary")
+    assert rsvp.status_code == 200
+    assert "<h1>Anniversary RSVP</h1>" in rsvp.text
+    assert ">RSVP</a>" in rsvp.text
+    assert ">Home</a>" not in rsvp.text
+    assert ">Graphics</a>" not in rsvp.text
+    assert "Back to Bulletin" not in rsvp.text
+    assert ">My Account</a>" not in rsvp.text
+    assert rsvp.text.count('href="/65th-anniversary"') == 1
+    direct_rsvp = public.get("/65th-anniversary/rsvp")
+    assert direct_rsvp.status_code == 302
+    assert direct_rsvp.headers["Location"].endswith("/65th-anniversary")
+    for path in ("/65th-anniversary/graphics", "/65th-anniversary/history/stories",
+                 "/65th-anniversary/history/photos"):
+        response = public.get(path)
+        assert response.status_code == 404
+
+    assert admin.get("/65th-anniversary/graphics").status_code == 200
+    disabled = admin.post("/65th-anniversary/admin", data={
+        "action": "rsvp_only_mode",
+        "csrf": tok(admin, "/65th-anniversary/admin"),
+    }, follow_redirects=True)
+    assert "RSVP-only mode disabled" in disabled.text
+    assert public.get("/65th-anniversary/graphics").status_code == 200
 
 
 def test_anniversary_rsvp_validates_and_is_visible_to_admin(app):
@@ -140,6 +208,99 @@ def test_anniversary_rsvp_validates_and_is_visible_to_admin(app):
     assert "3 of 225 attending" in review.text
 
 
+def test_anniversary_rsvp_without_contact_on_file_requires_admin_approval(app):
+    import sqlite3
+
+    admin = setup_admin(app)
+    admin.post("/admin/anniversary", data={
+        "action": "save_event", "event_id": "1", "event_date": "2027-01-12",
+        "title": "Priority event", "summary": "", "rsvp_open": "1",
+        "published": "1", "rsvp_phase": "registered",
+        "csrf": tok(admin, "/admin/anniversary"),
+    })
+    admin.post("/65th-anniversary/admin", data={
+        "action": "rsvp_only_mode", "enabled": "1",
+        "csrf": tok(admin, "/65th-anniversary/admin"),
+    })
+    public = app.test_client()
+    page = public.get("/65th-anniversary")
+    assistance_path = "/65th-anniversary/events/1/rsvp-assistance"
+    assert "No email or phone on file" in page.text
+    assert f'href="{assistance_path}"' in page.text
+    assistance = public.get(assistance_path)
+    assert assistance.status_code == 200
+    assert "<h1>No email or phone on file</h1>" in assistance.text
+    assert "Submit for parish verification" in assistance.text
+    assert "Back to Bulletin" not in assistance.text
+    assert 'href="/65th-anniversary#event-1"' in assistance.text
+    submitted = public.post("/65th-anniversary/events/1/rsvp-assistance", data={
+        "first_name": "Pat", "last_name": "Parishioner",
+        "attendee_names": "Pat Parishioner\nChris Parishioner", "party_count": "2",
+        "email": "new-contact@example.org", "phone": "", "notes": "No contact was on file.",
+        "csrf": tok(public, assistance_path),
+    }, follow_redirects=True)
+    assert "awaiting parish verification" in submitted.text
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    pending = conn.execute("""SELECT id,status,verification_household,verification_attendees
+        FROM anniversary_rsvps WHERE verification_household<>''""").fetchone()
+    conn.close()
+    assert pending[1:] == ("pending", "Pat Parishioner",
+                           "Pat Parishioner\nChris Parishioner")
+
+    review_path = "/65th-anniversary/admin/events"
+    review = admin.get(review_path).text
+    assert "Pending" in review
+    assert "Pat Parishioner" in review
+    assert "2 attending" not in review
+    approved = admin.post(review_path, data={
+        "action": "approve_pending_rsvp", "rsvp_id": str(pending[0]),
+        "csrf": tok(admin, review_path),
+    }, follow_redirects=True)
+    assert "approved and added to the confirmed totals" in approved.text
+    assert "1 confirmed response" in approved.text
+    assert "2 attending" in approved.text
+
+
+def test_anniversary_unique_no_contact_family_can_lookup_by_name(app):
+    import sqlite3
+
+    admin = setup_admin(app)
+    admin.post("/admin/anniversary", data={
+        "action": "save_event", "event_id": "1", "event_date": "2027-01-12",
+        "title": "Priority event", "summary": "", "rsvp_open": "1",
+        "published": "1", "rsvp_phase": "registered",
+        "csrf": tok(admin, "/admin/anniversary"),
+    })
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,phone,household_size,active,registered,created)
+        VALUES('Unique Family','','',2,1,1,'2026-12-12')""")
+    household_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("""INSERT INTO anniversary_family_members
+        (parishioner_id,first_name,last_name,member_type,email,home_phone,mobile_phone,
+         registered,active,created)
+        VALUES(?,?,?,?,?,?,?,1,1,'2026-12-12')""",
+                 (household_id, "Pat", "Unique", "Head", "", "", ""))
+    member_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.commit()
+    conn.close()
+
+    public = app.test_client()
+    found = public.post("/65th-anniversary/events/1/family", data={
+        "email": "", "phone": "", "first_name": "PAT", "last_name": "unique",
+        "csrf": tok(public, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Family found" in found.text
+    assert "Your family was found by household name" in found.text
+    submitted = public.post("/65th-anniversary/events/1/rsvp", data={
+        "name": "Pat Unique", "email": "pat@example.org", "phone": "",
+        "family_members": [str(member_id)],
+        "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Your RSVP has been received" in submitted.text
+
+
 def test_anniversary_admin_can_revise_and_add_events(app):
     admin = setup_admin(app)
     token = tok(admin, "/admin/anniversary")
@@ -162,8 +323,9 @@ def test_anniversary_admin_can_revise_and_add_events(app):
 
 def test_anniversary_admin_can_upload_and_manage_concepts(app):
     admin = setup_admin(app)
+    long_description = "A detailed description. " + ("Blue and gold anniversary artwork. " * 60)
     added = admin.post("/admin/anniversary", data={
-        "action": "add_concept", "title": "Concept 4", "description": "A fourth direction.",
+        "action": "add_concept", "title": "Concept 4", "description": long_description,
         "alt": "Blue and gold anniversary logo with an anchor",
         "concept_image": (_card(900, 600, "navy"), "concept.png"),
         "csrf": tok(admin, "/admin/anniversary"),
@@ -183,14 +345,20 @@ def test_anniversary_admin_can_upload_and_manage_concepts(app):
     }, content_type="multipart/form-data")
     assert denied.status_code == 403
 
-    voter = register_user(app, admin, "graphic-voter@example.org", "viewer")
+    voter = register_user(app, admin, "graphic-voter@example.org", "viewer",
+                          anniversary_access=True, logo_vote=True)
     voter.post("/65th-anniversary/vote", data={
         "rank_1": concept_id, "rank_2": "1", "rank_3": "2",
         "csrf": tok(voter, "/65th-anniversary/graphics"),
     })
     import sqlite3
     conn = sqlite3.connect(app.config["DATABASE"])
-    image_name = conn.execute("SELECT image FROM anniversary_concepts WHERE id=?", (concept_id,)).fetchone()[0]
+    image_name, saved_description = conn.execute(
+        "SELECT image, description FROM anniversary_concepts WHERE id=?", (concept_id,)).fetchone()
+    assert saved_description == long_description.strip()
+    admin_graphics = admin.get("/65th-anniversary/admin/graphics").text
+    assert "Long description" in admin_graphics
+    assert 'name="description" maxlength=' not in admin_graphics
     assert conn.execute("SELECT COUNT(*) FROM anniversary_votes").fetchone()[0] == 3
     conn.close()
     assert os.path.exists(os.path.join(app.config["UPLOAD_DIR"], image_name))
@@ -210,10 +378,709 @@ def test_anniversary_admin_can_upload_and_manage_concepts(app):
     conn.close()
 
 
+def test_anniversary_admin_can_import_history_photos_and_stories(app, monkeypatch):
+    import sqlite3
+    import sys
+    import types
+    import zipfile
+
+    from reportlab.pdfgen import canvas
+
+    class FakePdfPixmap:
+        def save(self, path):
+            with open(path, "wb") as output:
+                output.write(_card(600, 800, "white").getvalue())
+
+    class FakePdfDocument:
+        page_count = 1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def __getitem__(self, _):
+            return self
+
+        def get_pixmap(self, **_):
+            return FakePdfPixmap()
+
+    monkeypatch.setitem(sys.modules, "fitz", types.SimpleNamespace(
+        open=lambda **_: FakePdfDocument()))
+
+    admin = setup_admin(app)
+    contributor = register_user(app, admin, "history@example.org", "anniversary",
+                                anniversary_access=True)
+    conn = sqlite3.connect(app.config["DATABASE"])
+    contributor_id = conn.execute(
+        "SELECT id FROM users WHERE email='history@example.org'").fetchone()[0]
+    conn.close()
+    admin.post("/65th-anniversary/admin/users", data={
+        "action": "save_anniversary_permissions", "user_id": str(contributor_id),
+        "anniversary_areas": ["stories", "photos"],
+        "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    })
+    photos_page = "/65th-anniversary/history/photos"
+    photos_import_page = photos_page + "/import"
+    stories_page = "/65th-anniversary/history/stories"
+    stories_import_page = stories_page + "/import"
+    assert "Search photos" in app.test_client().get(photos_page).text
+    assert "Submit photos for review" not in app.test_client().get(photos_page).text
+    assert "Search stories" in app.test_client().get(stories_page).text
+    assert "Import story for review" not in app.test_client().get(stories_page).text
+    assert "Submit photos for review" in contributor.get(photos_import_page).text
+    assert "Import story for review" in contributor.get(stories_import_page).text
+
+    section = admin.post("/65th-anniversary/history/sections", data={
+        "action": "add", "name": "Early parish years",
+        "csrf": tok(admin, photos_import_page),
+    }, follow_redirects=True)
+    assert "Early parish years" in section.text
+    for category in ("Birthdays", "Anniversaries", "Communion", "Confirmation"):
+        assert category in section.text
+
+    imported_photos = contributor.post("/65th-anniversary/history/photos/upload", data={
+        "source": "Parish archive",
+        "section_id": "1",
+        "history_photos": [
+            (_card(1200, 800, "navy"), "first-photo.png"),
+            (_card(800, 1200, "gold"), "second-photo.png"),
+        ],
+        "csrf": tok(contributor, photos_import_page),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "Submitted 2 historical photos" in imported_photos.text
+    assert "Private draft awaiting review" in imported_photos.text
+    assert "First Photo" in imported_photos.text
+    assert "First Photo" not in app.test_client().get(photos_page).text
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    photo_rows = conn.execute("""SELECT id, filename, section_id FROM anniversary_history_photos
+        ORDER BY id""").fetchall()
+    conn.close()
+    assert len(photo_rows) == 2
+    first_photo_id, first_filename, first_section = photo_rows[0]
+    second_photo_id, second_filename, _ = photo_rows[1]
+    assert first_section == 1
+    assert os.path.exists(os.path.join(app.config["UPLOAD_DIR"], first_filename))
+    assert app.test_client().get(f"/65th-anniversary/history/photos/{first_photo_id}").status_code == 404
+    assert contributor.get(f"/65th-anniversary/history/photos/{first_photo_id}").status_code == 200
+    assert contributor.post(f"/65th-anniversary/history/photos/{first_photo_id}/delete", data={
+        "csrf": tok(contributor, photos_import_page),
+    }).status_code == 403
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    category_ids = dict(conn.execute("""SELECT name,id FROM anniversary_history_sections
+        WHERE name IN ('Birthdays','Anniversaries')""").fetchall())
+    conn.close()
+    published_photo = admin.post(f"/65th-anniversary/history/photos/{first_photo_id}/save", data={
+        "title": "Parish gathering", "alt": "Parishioners gathered outside the church",
+        "caption": "A verified parish gathering.", "photo_date": "1985-04-14",
+        "source": "Parish archive",
+        "section_ids": [str(category_ids["Birthdays"]), str(category_ids["Anniversaries"])],
+        "new_category": "Parish Life", "position": "2", "published": "1",
+        "csrf": tok(admin, photos_import_page),
+    }, follow_redirects=True)
+    assert "Historical photo saved" in published_photo.text
+    public_history = app.test_client().get(photos_page)
+    assert "Parish gathering" in public_history.text
+    assert "Sunday, April 14, 1985" in public_history.text
+    assert "A verified parish gathering." in public_history.text
+    assert "Birthdays, Anniversaries, Parish Life" in public_history.text
+    assert public_history.text.count("Parish gathering") >= 1
+    assert "Parish gathering" in app.test_client().get(
+        photos_page + f"?section={category_ids['Birthdays']}").text
+    assert "Parish gathering" in app.test_client().get(
+        photos_page + f"?section={category_ids['Anniversaries']}").text
+    assert app.test_client().get(f"/65th-anniversary/history/photos/{first_photo_id}").status_code == 200
+
+    favorite = contributor.post(f"/65th-anniversary/history/photos/{first_photo_id}/favorite", data={
+        "back": photos_page, "csrf": tok(contributor, photos_page),
+    }, follow_redirects=True)
+    assert "★ Favorited" in favorite.text
+    favorites = contributor.get(photos_page + "?favorites=1")
+    assert "Parish gathering" in favorites.text
+    assert contributor.get(photos_page + "?q=Parish+gathering").text.count("Parish gathering") >= 1
+
+    manual_story = contributor.post("/65th-anniversary/history/stories/add", data={
+        "title": "A parish milestone",
+        "body": "Verified first paragraph.\n\nVerified second paragraph.",
+        "story_date": "1990-06-01", "source": "Parish records",
+        "csrf": tok(contributor, stories_import_page),
+    }, follow_redirects=True)
+    assert "submitted as a private draft" in manual_story.text
+    assert "A parish milestone" not in app.test_client().get(stories_page).text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    story_id = conn.execute("SELECT id FROM anniversary_history_stories ORDER BY id LIMIT 1").fetchone()[0]
+    conn.close()
+    assert contributor.post(f"/65th-anniversary/history/stories/{story_id}/delete", data={
+        "csrf": tok(contributor, stories_import_page),
+    }).status_code == 403
+    published_story = admin.post(f"/65th-anniversary/history/stories/{story_id}/save", data={
+        "title": "A parish milestone", "body": "Verified first paragraph.\n\nVerified second paragraph.",
+        "story_date": "1990-06-01", "source": "Parish records", "position": "1",
+        "published": "1", "csrf": tok(admin, stories_import_page),
+    }, follow_redirects=True)
+    assert "Historical story saved" in published_story.text
+    public_stories = app.test_client().get(stories_page)
+    assert "A parish milestone" in public_stories.text
+    assert "Verified first paragraph." in public_stories.text
+    assert "Friday, June 1, 1990" in public_stories.text
+
+    pdf = io.BytesIO()
+    pdf_canvas = canvas.Canvas(pdf)
+    pdf_canvas.drawString(72, 720, "Imported PDF history story text")
+    pdf_canvas.save()
+    pdf.seek(0)
+    pdf_bytes = pdf.getvalue()
+    imported_pdf = contributor.post("/65th-anniversary/history/stories/import", data={
+        "story_document": (pdf, "parish-history.pdf"),
+        "source": "Anniversary committee", "csrf": tok(contributor, stories_import_page),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "imported as a private draft" in imported_pdf.text
+    assert "Imported PDF history story text" in imported_pdf.text
+    assert "Imported PDF history story text" not in app.test_client().get(stories_page).text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    pdf_story = conn.execute("""SELECT id,title,body,document_filename,document_mimetype,
+        document_thumbnail
+        FROM anniversary_history_stories WHERE imported_from='parish-history.pdf'""").fetchone()
+    conn.close()
+    pdf_story_id, pdf_title, pdf_body, pdf_filename, pdf_mimetype, pdf_thumbnail = pdf_story
+    pdf_path = os.path.join(app.config["UPLOAD_DIR"], pdf_filename)
+    thumbnail_path = os.path.join(app.config["UPLOAD_DIR"], pdf_thumbnail)
+    assert pdf_mimetype == "application/pdf"
+    assert os.path.exists(pdf_path)
+    assert os.path.exists(thumbnail_path)
+    assert open(thumbnail_path, "rb").read(8) == b"\x89PNG\r\n\x1a\n"
+    assert open(pdf_path, "rb").read() == pdf_bytes
+    pdf_url = f"/65th-anniversary/history/stories/{pdf_story_id}/document"
+    thumbnail_url = f"/65th-anniversary/history/stories/{pdf_story_id}/thumbnail"
+    assert app.test_client().get(pdf_url).status_code == 404
+    assert app.test_client().get(thumbnail_url).status_code == 404
+    contributor_pdf = contributor.get(pdf_url)
+    assert contributor_pdf.status_code == 200
+    assert contributor_pdf.data == pdf_bytes
+    assert contributor_pdf.headers["Content-Disposition"].startswith("inline")
+    assert contributor.get(thumbnail_url).data.startswith(b"\x89PNG")
+    contributor_download = contributor.get(pdf_url + "?download=1")
+    assert contributor_download.headers["Content-Disposition"].startswith("attachment")
+
+    published_pdf = admin.post(f"/65th-anniversary/history/stories/{pdf_story_id}/save", data={
+        "title": pdf_title, "body": pdf_body, "story_date": "2018-10-19",
+        "source": "Anniversary committee", "position": "2", "published": "1",
+        "csrf": tok(admin, stories_import_page),
+    }, follow_redirects=True)
+    assert "Historical story saved" in published_pdf.text
+    assert "View PDF" in published_pdf.text
+    assert "Download original" in published_pdf.text
+    assert "Click to view date and searchable text" in app.test_client().get(stories_page).text
+    editable_pdf = admin.get(stories_import_page)
+    assert "Download original" in editable_pdf.text
+    assert "Searchable transcript" in editable_pdf.text
+    public_pdf = app.test_client().get(pdf_url)
+    assert public_pdf.status_code == 200 and public_pdf.data == pdf_bytes
+    assert app.test_client().get(thumbnail_url).data.startswith(b"\x89PNG")
+    searchable = app.test_client().get(stories_page + "?q=Imported+PDF+history")
+    assert "Parish History" in searchable.text
+    assert "View PDF" in searchable.text
+    assert "Download PDF" in searchable.text
+    assert "Click to view date and searchable text" in searchable.text
+
+    docx = io.BytesIO()
+    with zipfile.ZipFile(docx, "w") as archive:
+        archive.writestr("word/document.xml", """<?xml version="1.0" encoding="UTF-8"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:body><w:p><w:r><w:t>Imported Word history story text</w:t></w:r></w:p></w:body>
+            </w:document>""")
+    docx.seek(0)
+    imported_word = contributor.post("/65th-anniversary/history/stories/import", data={
+        "story_document": (docx, "anniversary-memories.docx"),
+        "source": "", "csrf": tok(contributor, stories_import_page),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "imported as a private draft" in imported_word.text
+    assert "Imported Word history story text" in imported_word.text
+
+    deleted_pdf = admin.post(f"/65th-anniversary/history/stories/{pdf_story_id}/delete", data={
+        "csrf": tok(admin, stories_import_page),
+    }, follow_redirects=True)
+    assert "Historical story deleted" in deleted_pdf.text
+    assert not os.path.exists(pdf_path)
+    assert not os.path.exists(thumbnail_path)
+    assert app.test_client().get(pdf_url).status_code == 404
+    assert app.test_client().get(thumbnail_url).status_code == 404
+
+    deleted = admin.post(f"/65th-anniversary/history/photos/{second_photo_id}/delete", data={
+        "csrf": tok(admin, photos_import_page),
+    }, follow_redirects=True)
+    assert "Historical photo deleted" in deleted.text
+    assert not os.path.exists(os.path.join(app.config["UPLOAD_DIR"], second_filename))
+
+
+def test_anniversary_icloud_sync_categorizes_and_deduplicates(app, monkeypatch):
+    import sqlite3
+
+    app.config["ICLOUD_SYNC_INLINE"] = True
+    album_url = "https://www.icloud.com/sharedalbum/#D2testAlbumToken"
+    image_bytes = _card(800, 600, "navy").getvalue()
+    photos = [
+        {"photoGuid": "birthday-1", "batchGuid": "birthday-batch",
+         "caption": "October 2026 birthdays", "dateCreated": "2026-10-04T14:00:00Z",
+         "batchDateCreated": "2026-10-04T15:00:00Z",
+         "contributorFullName": "Parish Photographer",
+         "derivatives": {"large": {"checksum": "birthday-check-1", "width": "1600", "height": "1200"}}},
+        {"photoGuid": "birthday-2", "batchGuid": "birthday-batch",
+         "caption": "", "dateCreated": "2026-10-04T14:01:00Z",
+         "batchDateCreated": "2026-10-04T15:00:00Z",
+         "contributorFullName": "Parish Photographer",
+         "derivatives": {"large": {"checksum": "birthday-check-2", "width": "1600", "height": "1200"}}},
+        {"photoGuid": "anniversary-1", "batchGuid": "anniversary-batch",
+         "caption": "Wedding anniversaries", "dateCreated": "2026-09-06T14:00:00Z",
+         "batchDateCreated": "2026-09-06T15:00:00Z",
+         "contributorFullName": "Parish Photographer",
+         "derivatives": {"large": {"checksum": "anniversary-check", "width": "1600", "height": "1200"}}},
+        {"photoGuid": "communion-1", "batchGuid": "communion-batch",
+         "caption": "First Communion", "dateCreated": "2026-05-03T14:00:00Z",
+         "batchDateCreated": "2026-05-03T15:00:00Z",
+         "contributorFullName": "Parish Photographer",
+         "derivatives": {"large": {"checksum": "communion-check", "width": "1600", "height": "1200"}}},
+        {"photoGuid": "other-1", "batchGuid": "other-batch",
+         "caption": "Sunday Mass", "dateCreated": "2026-04-05T14:00:00Z",
+         "batchDateCreated": "2026-04-05T15:00:00Z",
+         "contributorFullName": "Parish Photographer",
+         "derivatives": {"large": {"checksum": "other-check", "width": "1600", "height": "1200"}}},
+        {"photoGuid": "advent-1", "batchGuid": "advent-batch",
+         "caption": "Advent wreath lighting", "dateCreated": "2026-11-29T14:00:00Z",
+         "batchDateCreated": "2026-11-29T15:00:00Z",
+         "contributorFullName": "Parish Photographer",
+         "derivatives": {"large": {"checksum": "advent-check", "width": "1600", "height": "1200"}}},
+    ]
+    checksums = {
+        photo["photoGuid"]: next(iter(photo["derivatives"].values()))["checksum"]
+        for photo in photos
+    }
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        url = req.full_url if hasattr(req, "full_url") else req
+        if url.endswith("/webstream"):
+            return FakeResponse(json.dumps({"photos": photos, "streamCtag": "test"}).encode())
+        if url.endswith("/webasseturls"):
+            requested = json.loads(req.data)["photoGuids"]
+            return FakeResponse(json.dumps({
+                "locations": {"images.example": {"scheme": "https"}},
+                "items": {
+                    checksums[guid]: {
+                        "url_location": "images.example",
+                        "url_path": f"/{checksums[guid]}.jpg",
+                    } for guid in requested
+                },
+            }).encode())
+        if url.startswith("https://images.example/"):
+            return FakeResponse(image_bytes)
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr("bulletin_designer.app.urllib.request.urlopen", fake_urlopen)
+    admin = setup_admin(app)
+    photos_page = "/65th-anniversary/history/photos"
+    photos_import_page = photos_page + "/import"
+    page = admin.get(photos_import_page)
+    assert "Start iCloud import" in page.text
+    assert '<option value="recent" selected' in page.text
+    admin.post("/65th-anniversary/history/sections", data={
+        "action": "add", "name": "Advent", "csrf": tok(admin, photos_import_page),
+    })
+    assert 'name="include_unorganized" type="checkbox" value="1" checked' in page.text
+    result = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": album_url, "limit": "10", "csrf": tok(admin, photos_import_page),
+    }, follow_redirects=True)
+    assert "iCloud sync added 5 new private photo drafts" in result.text
+    assert 'class="photo-zoom history-photo-zoom"' in result.text
+    assert "Open full size" in result.text
+    assert "Photo origin: iCloud Shared Album" in result.text
+    assert "October 2026 birthdays" in result.text
+    assert "Wedding anniversaries" in result.text
+    assert "First Communion" in result.text
+    assert "Advent wreath lighting" in result.text
+    assert "Advent (1)" in result.text
+    assert "Sunday Mass" not in result.text
+    newest = admin.get(photos_import_page + "?sort=date_desc").text
+    assert newest.index("October 2026 birthdays") < newest.index("Wedding anniversaries")
+    assert "Photo date: newest first" in newest
+    by_category = admin.get(photos_import_page + "?sort=category").text
+    assert by_category.index("Wedding anniversaries") < by_category.index("October 2026 birthdays")
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    imported = conn.execute("""SELECT source_id,title,caption,photo_date,published
+        FROM anniversary_history_photos WHERE uploaded_by='icloud-sync'
+        ORDER BY source_id""").fetchall()
+    birthday_categories = conn.execute("""SELECT s.name
+        FROM anniversary_history_photos p
+        JOIN anniversary_history_photo_sections ps ON ps.photo_id=p.id
+        JOIN anniversary_history_sections s ON s.id=ps.section_id
+        WHERE p.source_id='birthday-2'""").fetchall()
+    advent_categories = conn.execute("""SELECT s.name
+        FROM anniversary_history_photos p
+        JOIN anniversary_history_photo_sections ps ON ps.photo_id=p.id
+        JOIN anniversary_history_sections s ON s.id=ps.section_id
+        WHERE p.source_id='advent-1'""").fetchall()
+    conn.close()
+    assert len(imported) == 5
+    assert all(row[4] == 0 for row in imported)
+    assert [row[0] for row in birthday_categories] == ["Birthdays"]
+    assert [row[0] for row in advent_categories] == ["Advent"]
+    assert next(row for row in imported if row[0] == "birthday-2")[2] == "October 2026 birthdays"
+    assert next(row for row in imported if row[0] == "birthday-1")[3] == "2026-10-04"
+    assert app.test_client().get(photos_page).text.count("October 2026 birthdays") == 0
+
+    selected_ids = [row[0] for row in sqlite3.connect(app.config["DATABASE"]).execute(
+        """SELECT id FROM anniversary_history_photos
+        WHERE uploaded_by='icloud-sync' ORDER BY id LIMIT 2""").fetchall()]
+    published = admin.post("/65th-anniversary/history/photos/publish-selected", data={
+        "photo_ids": [str(photo_id) for photo_id in selected_ids],
+        "csrf": tok(admin, photos_import_page),
+    }, follow_redirects=True)
+    assert "Published 2 selected photos" in published.text
+    assert "Alternative text was filled from the caption or title for 2 photos" in published.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    bulk_rows = conn.execute("""SELECT published,alt FROM anniversary_history_photos
+        WHERE id IN (?,?) ORDER BY id""", selected_ids).fetchall()
+    conn.close()
+    assert bulk_rows == [(1, "Advent wreath lighting"), (1, "October 2026 birthdays")]
+    single_download = app.test_client().get(
+        f"/65th-anniversary/history/photos/{selected_ids[0]}?download=1")
+    assert single_download.status_code == 200
+    assert single_download.headers["Content-Disposition"].startswith("attachment;")
+    bulk_download = admin.post("/65th-anniversary/history/photos/download-selected", data={
+        "photo_ids": [str(photo_id) for photo_id in selected_ids],
+        "csrf": tok(admin, photos_import_page),
+    })
+    assert bulk_download.status_code == 200
+    assert bulk_download.mimetype == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(bulk_download.data)) as downloaded:
+        assert len(downloaded.namelist()) == 2
+
+    duplicate = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": album_url, "limit": "10", "csrf": tok(admin, photos_import_page),
+    }, follow_redirects=True)
+    assert "iCloud sync added 0 new private photo drafts" in duplicate.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT COUNT(*) FROM anniversary_history_photos
+        WHERE uploaded_by='icloud-sync'""").fetchone()[0] == 5
+    delete_rows = conn.execute("""SELECT id,filename FROM anniversary_history_photos
+        WHERE uploaded_by='icloud-sync' ORDER BY id LIMIT 2""").fetchall()
+    conn.close()
+    deleted = admin.post("/65th-anniversary/history/photos/delete-selected", data={
+        "photo_ids": [str(row[0]) for row in delete_rows],
+        "csrf": tok(admin, photos_import_page),
+    }, follow_redirects=True)
+    assert "Deleted 2 selected photos" in deleted.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT COUNT(*) FROM anniversary_history_photos
+        WHERE uploaded_by='icloud-sync'""").fetchone()[0] == 3
+    conn.close()
+    assert all(not os.path.exists(os.path.join(app.config["UPLOAD_DIR"], row[1]))
+               for row in delete_rows)
+
+
+def test_anniversary_icloud_sync_starts_background_job_without_waiting(app, monkeypatch):
+    import subprocess
+
+    launched = {}
+
+    class Process:
+        def __init__(self, command, **options):
+            launched["command"] = command
+            launched["options"] = options
+
+        def wait(self, timeout):
+            launched["startup_timeout"] = timeout
+            raise subprocess.TimeoutExpired(launched["command"], timeout)
+
+    monkeypatch.setattr("bulletin_designer.app.subprocess.Popen", Process)
+    admin = setup_admin(app)
+    import_page = "/65th-anniversary/history/photos/import"
+    response = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": "https://www.icloud.com/sharedalbum/#D2testAlbumToken",
+        "limit": "100",
+        "include_unorganized": "1",
+        "csrf": tok(admin, import_page),
+    }, follow_redirects=True)
+    assert "iCloud import started in the background for up to 100 new photos" in response.text
+    assert launched["command"][-3:] == ["--limit", "100", "--include-unorganized"]
+    assert launched["command"][0].endswith("python")
+    assert "--job-id" in launched["command"]
+    assert launched["startup_timeout"] == app.config["ICLOUD_SYNC_STARTUP_TIMEOUT"]
+    status = admin.get("/65th-anniversary/history/photos/icloud-status").get_json()
+    assert status["state"] == "queued"
+    assert status["job_id"]
+    assert status["limit"] == 100
+    assert status["include_unorganized"] is True
+    duplicate = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": "https://www.icloud.com/sharedalbum/#D2testAlbumToken",
+        "limit": "25",
+        "csrf": tok(admin, import_page),
+    }, follow_redirects=True)
+    assert "An iCloud import is already running" in duplicate.text
+
+
+def test_anniversary_icloud_sync_uses_virtualenv_python_under_uwsgi(app, monkeypatch, tmp_path):
+    import subprocess
+
+    virtualenv = tmp_path / "venv"
+    python = virtualenv / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/sh\n")
+    python.chmod(0o755)
+    monkeypatch.setenv("VIRTUAL_ENV", str(virtualenv))
+    monkeypatch.setattr("bulletin_designer.app.sys.executable", "/usr/local/bin/uwsgi")
+    launched = {}
+
+    class Process:
+        def __init__(self, command, **_options):
+            launched["command"] = command
+
+        def wait(self, timeout):
+            raise subprocess.TimeoutExpired(launched["command"], timeout)
+
+    monkeypatch.setattr("bulletin_designer.app.subprocess.Popen", Process)
+    admin = setup_admin(app)
+    import_page = "/65th-anniversary/history/photos/import"
+    response = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": "https://www.icloud.com/sharedalbum/#D2testAlbumToken",
+        "limit": "10",
+        "csrf": tok(admin, import_page),
+    }, follow_redirects=True)
+    assert response.status_code == 200
+    assert launched["command"][0] == str(python)
+
+
+def test_anniversary_icloud_sync_reports_worker_startup_failure(app, monkeypatch):
+    class Process:
+        def __init__(self, command, **_options):
+            self.command = command
+
+        def wait(self, timeout):
+            return 2
+
+    monkeypatch.setattr("bulletin_designer.app.subprocess.Popen", Process)
+    admin = setup_admin(app)
+    import_page = "/65th-anniversary/history/photos/import"
+    response = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": "https://www.icloud.com/sharedalbum/#D2testAlbumToken",
+        "limit": "10",
+        "csrf": tok(admin, import_page),
+    }, follow_redirects=True)
+    assert "worker exited before it started" in response.text
+    assert "Last import failed:" in response.text
+    status = admin.get("/65th-anniversary/history/photos/icloud-status").get_json()
+    assert status["state"] == "error"
+    assert "status 2" in status["message"]
+    assert 'id="icloud-sync-start" class="btn" disabled' not in response.text
+
+
+def test_anniversary_icloud_sync_recovers_stale_job_and_can_retry(app, monkeypatch):
+    import sqlite3
+    import subprocess
+
+    app.config["ICLOUD_SYNC_QUEUED_TIMEOUT"] = 1
+    stale_started = (datetime.utcnow() - timedelta(minutes=5)).isoformat(timespec="seconds")
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+        ON CONFLICT(k) DO UPDATE SET v=excluded.v""", (json.dumps({
+            "state": "queued", "job_id": "stale-job", "started": stale_started,
+            "updated": stale_started, "limit": 100,
+        }),))
+    conn.commit()
+    conn.close()
+    admin = setup_admin(app)
+    import_page = "/65th-anniversary/history/photos/import"
+    page = admin.get(import_page)
+    assert "Last import failed: The background import did not start. Please try again." in page.text
+    assert 'id="icloud-sync-start" class="btn" disabled' not in page.text
+    app.config["ICLOUD_SYNC_QUEUED_TIMEOUT"] = 120
+
+    class Process:
+        def __init__(self, command, **_options):
+            self.command = command
+
+        def wait(self, timeout):
+            raise subprocess.TimeoutExpired(self.command, timeout)
+
+    monkeypatch.setattr("bulletin_designer.app.subprocess.Popen", Process)
+    retried = admin.post("/65th-anniversary/history/photos/icloud-sync", data={
+        "album_url": "https://www.icloud.com/sharedalbum/#D2testAlbumToken",
+        "limit": "25",
+        "csrf": tok(admin, import_page),
+    }, follow_redirects=True)
+    assert "iCloud import started in the background for up to 25 new photos" in retried.text
+    status = admin.get("/65th-anniversary/history/photos/icloud-status").get_json()
+    assert status["state"] == "queued"
+    assert status["job_id"] != "stale-job"
+
+
+def test_reset_icloud_history_sync_command_clears_stuck_status(app):
+    import sqlite3
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_icloud_sync_status',?)
+        ON CONFLICT(k) DO UPDATE SET v=excluded.v""",
+                 (json.dumps({"state": "queued", "job_id": "stuck"}),))
+    conn.commit()
+    conn.close()
+    result = app.test_cli_runner().invoke(args=["reset-icloud-history-sync"])
+    assert result.exit_code == 0
+    assert "now idle" in result.output
+    status = json.loads(sqlite3.connect(app.config["DATABASE"]).execute(
+        "SELECT v FROM meta WHERE k='anniversary_icloud_sync_status'").fetchone()[0])
+    assert status["state"] == "idle"
+
+
+def test_icloud_history_worker_does_not_run_after_job_is_replaced(app, monkeypatch):
+    import sqlite3
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.executemany("""INSERT INTO meta(k,v) VALUES(?,?)
+        ON CONFLICT(k) DO UPDATE SET v=excluded.v""", [
+            ("anniversary_icloud_album", "https://www.icloud.com/sharedalbum/#D2testAlbumToken"),
+            ("anniversary_icloud_sync_status", json.dumps({
+                "state": "queued", "job_id": "new-job",
+                "started": datetime.utcnow().isoformat(timespec="seconds"),
+            })),
+        ])
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr("bulletin_designer.app.urllib.request.urlopen",
+                        lambda *_args, **_kwargs: pytest.fail("Superseded worker accessed iCloud"))
+    result = app.test_cli_runner().invoke(args=[
+        "sync-icloud-history", "--job-id", "old-job", "--limit", "10",
+    ])
+    assert result.exit_code == 0
+    assert "no longer active" in result.output
+    status = json.loads(sqlite3.connect(app.config["DATABASE"]).execute(
+        "SELECT v FROM meta WHERE k='anniversary_icloud_sync_status'").fetchone()[0])
+    assert status["job_id"] == "new-job"
+    assert status["state"] == "queued"
+
+
+def test_icloud_history_worker_updates_status_during_photo_transaction(app, monkeypatch):
+    import sqlite3
+
+    album_url = "https://www.icloud.com/sharedalbum/#D2testAlbumToken"
+    image_bytes = _card(800, 600, "navy").getvalue()
+    photos = [{
+        "photoGuid": "transaction-photo", "batchGuid": "transaction-batch",
+        "caption": "First Communion", "dateCreated": "2026-05-03T14:00:00Z",
+        "batchDateCreated": "2026-05-03T15:00:00Z",
+        "derivatives": {
+            "large": {"checksum": "transaction-check", "width": "1600", "height": "1200"},
+        },
+    }, {
+        "photoGuid": "transaction-photo-2", "batchGuid": "transaction-batch-2",
+        "caption": "First Communion", "dateCreated": "2026-05-03T13:00:00Z",
+        "batchDateCreated": "2026-05-03T14:00:00Z",
+        "derivatives": {
+            "large": {"checksum": "transaction-check-2", "width": "1600", "height": "1200"},
+        },
+    }]
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        url = req.full_url if hasattr(req, "full_url") else req
+        if url.endswith("/webstream"):
+            return FakeResponse(json.dumps({"photos": photos}).encode())
+        if url.endswith("/webasseturls"):
+            return FakeResponse(json.dumps({
+                "locations": {"images.example": {"scheme": "https"}},
+                "items": {
+                    "transaction-check": {
+                        "url_location": "images.example", "url_path": "/transaction.jpg",
+                    },
+                    "transaction-check-2": {
+                        "url_location": "images.example", "url_path": "/transaction-2.jpg",
+                    },
+                },
+            }).encode())
+        if url == "https://images.example/transaction.jpg":
+            return FakeResponse(image_bytes)
+        if url == "https://images.example/transaction-2.jpg":
+            probe = sqlite3.connect(app.config["DATABASE"], timeout=0.1)
+            probe.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('icloud_lock_probe','ok')")
+            probe.commit()
+            probe.close()
+            return FakeResponse(image_bytes)
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr("bulletin_designer.app.urllib.request.urlopen", fake_urlopen)
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.executemany("""INSERT INTO meta(k,v) VALUES(?,?)
+        ON CONFLICT(k) DO UPDATE SET v=excluded.v""", [
+            ("anniversary_icloud_album", album_url),
+            ("anniversary_icloud_sync_status", json.dumps({
+                "state": "queued", "job_id": "transaction-job",
+                "started": datetime.utcnow().isoformat(timespec="seconds"),
+            })),
+        ])
+    conn.commit()
+    conn.close()
+    result = app.test_cli_runner().invoke(args=[
+        "sync-icloud-history", "--job-id", "transaction-job", "--limit", "10",
+    ])
+    assert result.exit_code == 0, result.output
+    status = json.loads(sqlite3.connect(app.config["DATABASE"]).execute(
+        "SELECT v FROM meta WHERE k='anniversary_icloud_sync_status'").fetchone()[0])
+    assert status["state"] == "complete"
+    assert status["added"] == 2
+
+
+def test_new_history_category_assigns_matching_imported_captions(app):
+    import sqlite3
+
+    admin = setup_admin(app)
+    created = datetime.utcnow().isoformat(timespec="seconds")
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.executemany("""INSERT INTO anniversary_history_photos
+        (filename,title,caption,published,position,uploaded_by,created,source_id)
+        VALUES(?,?,?,0,?,'icloud-sync',?,?)""", [
+            ("choir.jpg", "Christmas concert", "The youth choir sang at Mass.", 1, created, "icloud-choir"),
+            ("choirboys.jpg", "Choirboys reunion", "An unrelated reunion.", 2, created, "icloud-choirboys"),
+        ])
+    conn.execute("""INSERT INTO anniversary_history_photos
+        (filename,title,caption,published,position,uploaded_by,created)
+        VALUES('manual.jpg','Choir rehearsal','Choir practice',0,3,'admin',?)""", (created,))
+    conn.commit()
+    conn.close()
+    import_page = "/65th-anniversary/history/photos/import"
+    response = admin.post("/65th-anniversary/history/sections", data={
+        "action": "add", "name": "Choir", "csrf": tok(admin, import_page),
+    }, follow_redirects=True)
+    assert "Assigned 1 existing imported photo whose title or caption matched" in response.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assigned = conn.execute("""SELECT p.filename FROM anniversary_history_photos p
+        JOIN anniversary_history_photo_sections ps ON ps.photo_id=p.id
+        JOIN anniversary_history_sections s ON s.id=ps.section_id
+        WHERE s.name='Choir' ORDER BY p.filename""").fetchall()
+    conn.close()
+    assert assigned == [("choir.jpg",)]
+
+
 def test_anniversary_ranked_voting_is_private_until_admin_publishes(app):
     admin = setup_admin(app)
-    first = register_user(app, admin, "voter-one@example.org", "viewer")
-    second = register_user(app, admin, "voter-two@example.org", "viewer")
+    first = register_user(app, admin, "voter-one@example.org", "viewer",
+                          anniversary_access=True, logo_vote=True)
+    second = register_user(app, admin, "voter-two@example.org", "viewer",
+                           anniversary_access=True, logo_vote=True)
 
     duplicate = first.post("/65th-anniversary/vote", data={
         "rank_1": "1", "rank_2": "1", "rank_3": "2",
@@ -324,49 +1191,89 @@ def test_anniversary_volunteer_calendar_shows_projects_hours_and_capacity(app):
     assert "Can bring supplies" in review and "Hall setup" in review
 
 
-def test_anniversary_priority_rsvp_matches_imported_active_households(app):
+def test_anniversary_priority_rsvp_imports_families_and_selects_members(app):
     admin = setup_admin(app)
     csv_data = (
-        "household_name,first_name,last_name,email,phone,household_size,notes\n"
-        "Rivera Family,Pat,Rivera,rivera@example.org,(555) 111-2222,3,Active household\n"
-        "Chen Family,Alex,Chen,chen@example.org,555-333-4444,2,\n"
+        "Member Last,Member First,Family Last Name,Member DUID,Registered,Family Group,"
+        "Member E-Mail,Member Status,Member Type,Family DUID,Home Phone,Mobile Phone,Address,Postal Code\n"
+        "Rivera,Alex,Rivera,M-1,Yes,Active,alex@example.org,Active,Head,F-10,555-111-2222,,10 River Rd,12345\n"
+        "Rivera,Jamie,Rivera,M-2,Yes,Active,jamie@example.org,Active,Wife,F-10,,555-333-4444,10 River Rd,12345\n"
+        "Rivera,Casey,Rivera,M-3,Yes,Inactive,,Inactive,Son,F-10,555-111-2222,,10 River Rd,12345\n"
+        "Chen,Robin,Chen,M-4,Yes,Active,robin@example.org,Active,Head,F-20,555-777-8888,,20 Chen Ave,54321\n"
     ).encode()
     imported = admin.post("/admin/anniversary", data={
         "action": "import_parishioners", "replace": "1",
-        "parishioner_csv": (io.BytesIO(csv_data), "parishioners.csv"),
+        "parishioner_csv": (io.BytesIO(csv_data), "MemberList.csv"),
         "csrf": tok(admin, "/admin/anniversary"),
     }, content_type="multipart/form-data", follow_redirects=True)
-    assert "2 added" in imported.text
-    assert "Rivera Family" in imported.text and "5551112222" in imported.text
-    assert 'value="Rivera"' in imported.text and 'value="Pat"' in imported.text
+    assert "2 families added" in imported.text and "4 members added" in imported.text
+    assert "Rivera Family" in imported.text
+
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.row_factory = sqlite3.Row
+    rivera = conn.execute("""SELECT id, household_size FROM anniversary_parishioners
+        WHERE external_family_id='F-10'""").fetchone()
+    members = conn.execute("""SELECT id, first_name, active FROM anniversary_family_members
+        WHERE parishioner_id=? ORDER BY external_member_id""", (rivera["id"],)).fetchall()
+    assert rivera["household_size"] == 2
+    assert [(m["first_name"], m["active"]) for m in members] == [
+        ("Alex", 1), ("Jamie", 1), ("Casey", 0)]
+    conn.close()
+
+    family_csv = (
+        "Family,Mailing Name,E-Mail Address,Primary Phone,Primary Address,Postal Code,Registered,Family Group,Family DUID\n"
+        "Rivera Family,Rivera Family,family-rivera@example.org,555-111-2222,10 River Road,12345,Yes,Active,F-10\n"
+        "Chen Family,Chen Family,robin@example.org,555-777-8888,20 Chen Avenue,54321,Yes,Active,F-20\n"
+        "Morgan Family,Morgan Family,morgan@example.org,555-999-0000,30 Morgan Lane,67890,Yes,Inactive,F-30\n"
+        "Shared Family,Shared Family,family-rivera@example.org,555-222-0000,40 Shared St,11111,Yes,Active,F-40\n"
+    ).encode()
+    families_imported = admin.post("/admin/anniversary", data={
+        "action": "import_parishioners",
+        "parishioner_csv": (io.BytesIO(family_csv), "FamilyList.csv"),
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "2 families added, 2 updated" in families_imported.text
 
     app.config["ANNIVERSARY_TODAY"] = "2026-12-28"
     public = app.test_client()
     page = public.get("/65th-anniversary/rsvp")
-    assert "registered active parish households" in page.text
+    assert "active registered parish families" in page.text
+    assert "Find your parish family" in page.text
+    assert "Alex Rivera" not in page.text
 
-    denied = public.post("/65th-anniversary/events/1/rsvp", data={
-        "name": "Unknown Guest", "email": "unknown@example.org", "phone": "",
-        "party_count": "1", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+    denied = public.post("/65th-anniversary/events/1/family", data={
+        "email": "unknown@example.org", "phone": "", "postal_code": "12345",
+        "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
-    assert "must use an email or phone number on the active parish list" in denied.text
+    assert "No single eligible parish family matched" in denied.text
+    assert "Alex Rivera" not in denied.text
 
-    too_many = public.post("/65th-anniversary/events/1/rsvp", data={
-        "name": "Rivera Family", "email": "rivera@example.org", "phone": "",
-        "party_count": "4", "attendee_names": "Rivera Family\nTwo\nThree\nFour",
-        "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
+    shared = public.post("/65th-anniversary/events/1/family", data={
+        "email": "family-rivera@example.org", "phone": "",
+        "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
-    assert "limited to 3 registered family member(s)" in too_many.text
+    assert "No single eligible parish family matched" in shared.text
+    assert "Alex Rivera" not in shared.text
+
+    found = public.post("/65th-anniversary/events/1/family", data={
+        "email": "jamie@example.org", "phone": "",
+        "csrf": tok(public, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Family found" in found.text
+    assert "Alex Rivera" in found.text and "Jamie Rivera" in found.text
+    assert "Casey Rivera" in found.text and "(Inactive)" in found.text
+    assert re.search(r'value="%d"\s+disabled' % members[2]["id"], found.text)
 
     accepted = public.post("/65th-anniversary/events/1/rsvp", data={
-        "name": "Rivera Family", "email": "", "phone": "555-111-2222",
-        "party_count": "3", "attendee_names": "Rivera Family\nRivera Two\nRivera Three",
+        "name": "Alex Rivera", "email": "changed@example.org", "phone": "",
+        "family_members": [str(members[0]["id"]), str(members[1]["id"])],
         "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
     assert "Your RSVP has been received" in accepted.text
     duplicate = public.post("/65th-anniversary/events/1/rsvp", data={
-        "name": "Rivera Family", "email": "rivera@example.org", "phone": "",
-        "party_count": "3", "attendee_names": "Rivera Family\nRivera Two\nRivera Three",
+        "name": "Jamie Rivera", "email": "jamie@example.org", "phone": "",
+        "family_members": str(members[1]["id"]),
         "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
     assert duplicate.request.path == "/65th-anniversary/rsvp/already-registered"
@@ -375,16 +1282,282 @@ def test_anniversary_priority_rsvp_matches_imported_active_households(app):
     assert "Rivera Two" in duplicate.text
     assert "561-389-6660" in duplicate.text
 
-    app.config["ANNIVERSARY_TODAY"] = "2027-01-11"
+    admin.post("/admin/anniversary", data={
+        "action": "save_event", "event_id": "2", "event_date": "2027-05-21",
+        "title": "", "summary": "", "rsvp_open": "1", "published": "1",
+        "rsvp_phase": "registered_guests", "csrf": tok(admin, "/admin/anniversary"),
+    })
+    public.post("/65th-anniversary/events/2/family", data={
+        "email": "", "phone": "555-333-4444",
+        "csrf": tok(public, "/65th-anniversary/rsvp"),
+    })
+    second_phase = public.get("/65th-anniversary/rsvp")
+    assert "including inactive members" in second_phase.text
+    event_two = re.search(r'<section[^>]+id="event-2".*?</section>', second_phase.text, re.S).group(0)
+    assert not re.search(r'value="%d"\s+disabled' % members[2]["id"], event_two)
     guests = public.post("/65th-anniversary/events/2/rsvp", data={
-        "name": "Rivera Family and Guests", "email": "rivera@example.org", "phone": "",
-        "party_count": "8", "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
-        "attendee_names": "\n".join([
-            "Rivera Family and Guests", "Rivera Two", "Rivera Three", "Guest One",
-            "Guest Two", "Guest Three", "Guest Four", "Guest Five",
-        ]),
+        "name": "Rivera Family and Guests", "email": "jamie@example.org", "phone": "",
+        "family_members": str(members[2]["id"]), "guest_count": "3",
+        "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
     assert "Your RSVP has been received" in guests.text
+    review = admin.get("/admin/anniversary")
+    assert "Alex Rivera, Jamie Rivera" in review.text and "Casey Rivera" in review.text
+    assert "4" in review.text
+
+    admin.post("/admin/anniversary", data={
+        "action": "add_event", "event_date": "2027-08-01", "title": "",
+        "summary": "", "rsvp_open": "1", "published": "1",
+        "rsvp_phase": "registered_guests", "csrf": tok(admin, "/admin/anniversary"),
+    })
+    family_only = app.test_client()
+    found_inactive = family_only.post("/65th-anniversary/events/3/family", data={
+        "email": "morgan@example.org", "phone": "",
+        "csrf": tok(family_only, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Family found" in found_inactive.text
+    assert "does not list individual members" in found_inactive.text
+    family_saved = family_only.post("/65th-anniversary/events/3/rsvp", data={
+        "name": "Morgan Family", "email": "morgan@example.org", "phone": "",
+        "family_count": "2", "guest_count": "1", "notes": "",
+        "csrf": tok(family_only, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Your RSVP has been received" in family_saved.text
+
+    reimported = admin.post("/admin/anniversary", data={
+        "action": "import_parishioners", "replace": "1",
+        "parishioner_csv": (io.BytesIO(csv_data), "MemberList.csv"),
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "0 families added, 2 updated" in reimported.text
+    assert "0 members added, 4 updated" in reimported.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("SELECT COUNT(*) FROM anniversary_parishioners").fetchone()[0] == 4
+    assert conn.execute("SELECT COUNT(*) FROM anniversary_family_members").fetchone()[0] == 4
+    conn.close()
+
+
+def test_anniversary_ministry_assignment_prioritizes_household_by_date(app):
+    admin = setup_admin(app)
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    now = "2026-12-12T12:00:00"
+    conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,phone,household_size,active,registered,family_group,
+         external_family_id,created) VALUES(?,?,?,?,?,?,?,?,?)""",
+                 ("Rivera Family", "rivera@example.org", "", 2, 1, 1, "Active",
+                  "F-10", now))
+    rivera_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,phone,household_size,active,registered,family_group,
+         external_family_id,created) VALUES(?,?,?,?,?,?,?,?,?)""",
+                 ("Chen Family", "chen@example.org", "", 1, 1, 1, "Active",
+                  "F-20", now))
+    chen_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("""INSERT INTO anniversary_family_members
+        (parishioner_id,external_member_id,first_name,last_name,email,registered,active,created)
+        VALUES(?,?,?,?,?,?,?,?)""",
+                 (rivera_id, "M-1", "Alex", "Rivera", "alex@example.org", 1, 1, now))
+    alex_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("""INSERT INTO anniversary_family_members
+        (parishioner_id,external_member_id,first_name,last_name,email,registered,active,created)
+        VALUES(?,?,?,?,?,?,?,?)""",
+                 (rivera_id, "M-2", "Jamie", "Rivera", "jamie@example.org", 1, 1, now))
+    jamie_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("""INSERT INTO anniversary_family_members
+        (parishioner_id,external_member_id,first_name,last_name,email,registered,active,created)
+        VALUES(?,?,?,?,?,?,?,?)""",
+                 (chen_id, "M-3", "Robin", "Chen", "robin@example.org", 1, 1, now))
+    conn.commit()
+    conn.close()
+
+    assigned = admin.post("/65th-anniversary/admin/users", data={
+        "action": "assign_member_ministry", "member_id": str(alex_id), "ministry_id": "1",
+        "member_search": "Rivera", "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    }, follow_redirects=True)
+    assert "the household now has ministry-family RSVP priority" in assigned.text
+    assert "Alex Rivera" in assigned.text and "Music" in assigned.text
+    assert "Assign members to ministries" in assigned.text
+    assert "<summary>Edit household contact records</summary>" in assigned.text
+    assert 'id="ministry-member-directory"' in assigned.text
+
+    today = date.today()
+    event_date = (today + timedelta(days=30)).isoformat()
+
+    def save_schedule(ministry_date, registered_date, public_date):
+        return admin.post("/65th-anniversary/admin/events", data={
+            "action": "save_event", "event_id": "1", "event_date": event_date,
+            "title": "Priority event", "summary": "", "rsvp_open": "1", "published": "1",
+            "rsvp_phase": "public", "ministry_rsvp_date": ministry_date,
+            "registered_rsvp_date": registered_date, "public_rsvp_date": public_date,
+            "csrf": tok(admin, "/65th-anniversary/admin/events"),
+        }, follow_redirects=True)
+
+    saved = save_schedule(
+        (today + timedelta(days=1)).isoformat(),
+        (today + timedelta(days=2)).isoformat(),
+        (today + timedelta(days=3)).isoformat(),
+    )
+    assert "Anniversary event saved" in saved.text
+    closed = app.test_client().get("/65th-anniversary/rsvp")
+    assert "Registration has not opened yet" in closed.text
+    assert 'action="/65th-anniversary/events/1/family"' not in closed.text
+
+    save_schedule(
+        today.isoformat(),
+        (today + timedelta(days=1)).isoformat(),
+        (today + timedelta(days=2)).isoformat(),
+    )
+    ministry_client = app.test_client()
+    ministry_page = ministry_client.get("/65th-anniversary/rsvp")
+    assert "ministry members and their registered families" in ministry_page.text
+    denied = ministry_client.post("/65th-anniversary/events/1/family", data={
+        "email": "chen@example.org", "phone": "",
+        "csrf": tok(ministry_client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "No single eligible parish family matched" in denied.text
+    found = ministry_client.post("/65th-anniversary/events/1/family", data={
+        "email": "rivera@example.org", "phone": "",
+        "csrf": tok(ministry_client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Family found" in found.text
+    assert "Alex Rivera" in found.text and "Jamie Rivera" in found.text
+    assert not re.search(r'value="%d"\s+disabled' % jamie_id, found.text)
+
+    export = admin.get("/65th-anniversary/admin/ministry-priority.csv")
+    assert export.status_code == 200
+    assert "attachment;" in export.headers["Content-Disposition"]
+    assert "Rivera Family" in export.text and "Alex Rivera" in export.text
+    assert "Alex Rivera, Jamie Rivera" in export.text
+
+    removed = admin.post("/65th-anniversary/admin/users", data={
+        "action": "remove_member_ministry", "member_id": str(alex_id), "ministry_id": "1",
+        "member_search": "Rivera", "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    }, follow_redirects=True)
+    assert "was removed from Music" in removed.text
+    no_priority = app.test_client()
+    denied_after_removal = no_priority.post("/65th-anniversary/events/1/family", data={
+        "email": "rivera@example.org", "phone": "",
+        "csrf": tok(no_priority, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "No single eligible parish family matched" in denied_after_removal.text
+
+    admin.post("/65th-anniversary/admin/users", data={
+        "action": "assign_member_ministry", "member_id": str(alex_id), "ministry_id": "1",
+        "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    })
+    save_schedule(
+        (today - timedelta(days=1)).isoformat(),
+        today.isoformat(),
+        (today + timedelta(days=1)).isoformat(),
+    )
+    family_client = app.test_client()
+    family_found = family_client.post("/65th-anniversary/events/1/family", data={
+        "email": "chen@example.org", "phone": "",
+        "csrf": tok(family_client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Family found" in family_found.text
+    assert "Robin Chen" in family_found.text
+
+    save_schedule(
+        (today - timedelta(days=2)).isoformat(),
+        (today - timedelta(days=1)).isoformat(),
+        today.isoformat(),
+    )
+    public_page = app.test_client().get("/65th-anniversary/rsvp")
+    assert "Registration is open to everyone else" in public_page.text
+    assert 'name="party_count"' in public_page.text
+
+
+def test_anniversary_rsvp_schedule_requires_complete_ordered_dates(app):
+    admin = setup_admin(app)
+    today = date.today()
+    event_date = (today + timedelta(days=30)).isoformat()
+    incomplete = admin.post("/65th-anniversary/admin/events", data={
+        "action": "save_event", "event_id": "1", "event_date": event_date,
+        "title": "", "summary": "", "rsvp_open": "1", "published": "1",
+        "rsvp_phase": "public", "ministry_rsvp_date": today.isoformat(),
+        "registered_rsvp_date": "", "public_rsvp_date": "",
+        "csrf": tok(admin, "/65th-anniversary/admin/events"),
+    }, follow_redirects=True)
+    assert "Enter all three RSVP opening dates" in incomplete.text
+
+    unordered = admin.post("/65th-anniversary/admin/events", data={
+        "action": "save_event", "event_id": "1", "event_date": event_date,
+        "title": "", "summary": "", "rsvp_open": "1", "published": "1",
+        "rsvp_phase": "public",
+        "ministry_rsvp_date": (today + timedelta(days=3)).isoformat(),
+        "registered_rsvp_date": (today + timedelta(days=2)).isoformat(),
+        "public_rsvp_date": (today + timedelta(days=1)).isoformat(),
+        "csrf": tok(admin, "/65th-anniversary/admin/events"),
+    }, follow_redirects=True)
+    assert "RSVP dates must be ordered Ministry, Families, Everyone Else" in unordered.text
+
+
+def test_anniversary_registered_households_open_on_single_date(app):
+    admin = setup_admin(app)
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    now = "2026-12-21T12:00:00"
+    conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,household_size,active,registered,family_group,created)
+        VALUES(?,?,?,?,?,?,?)""",
+                 ("Inactive Family", "inactive@example.org", 2, 0, 1, "Inactive", now))
+    household_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("""INSERT INTO anniversary_family_members
+        (parishioner_id,first_name,last_name,email,registered,active,created)
+        VALUES(?,?,?,?,?,?,?)""",
+                 (household_id, "Pat", "Inactive", "inactive@example.org", 1, 0, now))
+    member_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.commit()
+    conn.close()
+
+    saved = admin.post("/65th-anniversary/admin/events", data={
+        "action": "save_event", "event_id": "1", "event_date": "2027-01-13",
+        "title": "New Year Fellowship 65th Anniversary Kickoff", "summary": "",
+        "rsvp_open": "1", "published": "1", "rsvp_phase": "registered_all",
+        "rsvp_start_date": "2026-12-28", "ministry_rsvp_date": "",
+        "registered_rsvp_date": "", "public_rsvp_date": "",
+        "csrf": tok(admin, "/65th-anniversary/admin/events"),
+    }, follow_redirects=True)
+    assert "Anniversary event saved" in saved.text
+
+    import bulletin_designer.app as app_module
+    real_date = app_module.date
+
+    class BeforeOpening(real_date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 27)
+
+    app_module.date = BeforeOpening
+    try:
+        closed = app.test_client().get("/65th-anniversary/rsvp")
+        assert "Wednesday, January 13, 2027" in closed.text
+        assert "Registration opens Monday, December 28, 2026" in closed.text
+        assert 'action="/65th-anniversary/events/1/family"' not in closed.text
+    finally:
+        app_module.date = real_date
+
+    class OpeningDay(real_date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 28)
+
+    app_module.date = OpeningDay
+    try:
+        public = app.test_client()
+        open_page = public.get("/65th-anniversary/rsvp")
+        assert "all registered parish households" in open_page.text
+        found = public.post("/65th-anniversary/events/1/family", data={
+            "email": "inactive@example.org", "phone": "",
+            "csrf": tok(public, "/65th-anniversary/rsvp"),
+        }, follow_redirects=True)
+        assert "Family found" in found.text
+        assert "Pat Inactive" in found.text
+        assert not re.search(r'value="%d"\s+disabled' % member_id, found.text)
+    finally:
+        app_module.date = real_date
 
 
 def _insert_anniversary_rsvp(app, party_count, event_id=1):
@@ -971,7 +2144,17 @@ def test_anniversary_ministry_ideas_require_admin_publication(app):
                      "Faith Formation", "Knights of Columbus"):
         assert ministry in public.text
 
-    contributor = register_user(app, admin, "music-idea@example.org", "viewer")
+    contributor = register_user(app, admin, "music-idea@example.org", "viewer", anniversary_access=True)
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    contributor_id = conn.execute(
+        "SELECT id FROM users WHERE email='music-idea@example.org'").fetchone()[0]
+    conn.close()
+    admin.post("/65th-anniversary/admin/users", data={
+        "action": "save_anniversary_permissions", "user_id": str(contributor_id),
+        "anniversary_areas": ["ministries"],
+        "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    })
     submitted = contributor.post("/65th-anniversary/ministries/ideas", data={
         "ministry_id": "1", "title": "Music anniversary concept",
         "description": "A ministry-specific concept for administrator review.",
@@ -1002,16 +2185,180 @@ def test_anniversary_ministry_ideas_require_admin_publication(app):
     assert "Additional Ministry" in app.test_client().get("/65th-anniversary/ministries").text
 
 
+def test_anniversary_member_directory_defaults_to_no_access_and_grants_user(app):
+    admin = setup_admin(app)
+    csv_data = (
+        "Member Last,Member First,Family Last Name,Member DUID,Registered,Family Group,"
+        "Member E-Mail,Member Status,Member Type,Family DUID,Home Phone,Mobile Phone\n"
+        "Member,Alex,Member,M-100,Yes,Active,alex.member@example.org,Active,Head,F-100,555-111-0000,\n"
+        "Lastname,,Lastname,M-101,Yes,Active,,Active,Adult,F-101,555-222-0000,\n"
+        ",,Unknown,M-102,Yes,Active,,Active,Adult,F-102,555-333-0000,\n"
+    ).encode()
+    imported = admin.post("/admin/anniversary", data={
+        "action": "import_parishioners", "replace": "1",
+        "parishioner_csv": (io.BytesIO(csv_data), "MemberList.csv"),
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "3 members added" in imported.text
+
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.row_factory = sqlite3.Row
+    alex = conn.execute("""SELECT * FROM anniversary_family_members
+        WHERE external_member_id='M-100'""").fetchone()
+    unnamed = conn.execute("""SELECT id, first_name, last_name FROM anniversary_family_members
+        WHERE external_member_id='M-101'""").fetchone()
+    fully_unnamed = conn.execute("""SELECT first_name, last_name FROM anniversary_family_members
+        WHERE external_member_id='M-102'""").fetchone()
+    assert alex["access_level"] == "none" and alex["user_id"] is None
+    assert (unnamed["first_name"], unnamed["last_name"]) == ("Lastname", "")
+    assert tuple(fully_unnamed) == ("Unnamed member", "")
+    conn.close()
+
+    search_path = "/65th-anniversary/admin/users?member_search=Alex"
+    search = admin.get(search_path)
+    assert "Alex Member" in search.text
+    assert "No access" in search.text
+    assert f'name="member_id" value="{unnamed["id"]}"' not in search.text
+
+    admin.post("/admin/anniversary", data={
+        "action": "add_team", "name": "Hospitality Ministry",
+        "description": "Volunteer ministry", "csrf": tok(admin, "/admin/anniversary"),
+    })
+    admin.post("/admin/anniversary", data={
+        "action": "add_volunteer_slot", "team_id": "1", "title": "Welcome event",
+        "shift_date": "2027-01-12", "start_time": "", "end_time": "",
+        "volunteer_hours": "2", "capacity": "2", "description": "",
+        "csrf": tok(admin, "/admin/anniversary"),
+    })
+    assigned_team = admin.post("/admin/anniversary", data={
+        "action": "assign_family_member_team", "member_id": str(alex["id"]),
+        "team_id": "1", "member_search": "Alex", "csrf": tok(admin, search_path),
+    }, follow_redirects=True)
+    assert "Alex Member was added to Hospitality Ministry" in assigned_team.text
+    assigned_event = admin.post("/admin/anniversary", data={
+        "action": "assign_family_member_slot", "member_id": str(alex["id"]),
+        "slot_id": "1", "member_search": "Alex", "csrf": tok(admin, search_path),
+    }, follow_redirects=True)
+    assert "Alex Member was added to Welcome event" in assigned_event.text
+    assert "<strong>Ministry/team:</strong> Hospitality Ministry" in assigned_event.text
+    assert "<strong>Event:</strong> Welcome event" in assigned_event.text
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT status, family_member_id FROM anniversary_team_members
+        WHERE team_id=1""").fetchone() == ("approved", alex["id"])
+    assert conn.execute("""SELECT status, family_member_id FROM anniversary_shift_signups
+        WHERE slot_id=1""").fetchone() == ("approved", alex["id"])
+    conn.close()
+    duplicate = admin.post("/admin/anniversary", data={
+        "action": "assign_family_member_team", "member_id": str(alex["id"]),
+        "team_id": "1", "member_search": "Alex", "csrf": tok(admin, search_path),
+    }, follow_redirects=True)
+    assert "already assigned to Hospitality Ministry" in duplicate.text
+
+    editor = register_user(app, admin, "member-editor@example.org", "editor")
+    denied = editor.post("/admin/anniversary", data={
+        "action": "set_member_access", "member_id": str(alex["id"]),
+        "access_level": "anniversary", "account_email": "alex.member@example.org",
+        "member_search": "Alex", "csrf": tok(editor, "/admin/anniversary"),
+    })
+    assert denied.status_code == 403
+
+    granted = admin.post("/admin/anniversary", data={
+        "action": "set_member_access", "member_id": str(alex["id"]),
+        "access_level": "anniversary", "account_email": "alex.member@example.org",
+        "member_search": "Alex", "csrf": tok(admin, search_path),
+    }, follow_redirects=True)
+    assert "Anniversary access granted" in granted.text
+    assert "registration pending" in granted.text
+    assert "anniversary account" in app.outbox[-1][1].lower()
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    linked = conn.execute("""SELECT m.access_level, u.role, u.active, u.must_reset
+        FROM anniversary_family_members m JOIN users u ON u.id=m.user_id
+        WHERE m.id=?""", (alex["id"],)).fetchone()
+    assert linked == ("anniversary", "anniversary", 1, 1)
+    conn.close()
+
+    removed = admin.post("/admin/anniversary", data={
+        "action": "set_member_access", "member_id": str(alex["id"]),
+        "access_level": "none", "account_email": "alex.member@example.org",
+        "member_search": "Alex", "csrf": tok(admin, search_path),
+    }, follow_redirects=True)
+    assert "now has no anniversary sign-in access" in removed.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT m.access_level, u.active
+        FROM anniversary_family_members m JOIN users u ON u.id=m.user_id
+        WHERE m.id=?""", (alex["id"],)).fetchone() == ("none", 0)
+    conn.close()
+
+    dual_access = admin.post("/admin/anniversary", data={
+        "action": "set_member_access", "member_id": str(unnamed["id"]),
+        "access_level": "anniversary", "account_email": "member-editor@example.org",
+        "member_search": "Alex", "csrf": tok(admin, search_path),
+    }, follow_redirects=True)
+    assert "Anniversary access added" in dual_access.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    editor_id, role, active, anniversary_access, logo_vote = conn.execute(
+        """SELECT id, role, active, anniversary_access, logo_vote
+        FROM users WHERE email=?""", ("member-editor@example.org",)).fetchone()
+    assert (role, active, anniversary_access, logo_vote) == ("editor", 1, 1, 0)
+    assert conn.execute("SELECT access_level FROM anniversary_family_members WHERE id=?",
+                        (unnamed["id"],)).fetchone()[0] == "anniversary"
+    conn.close()
+    users_page = admin.get("/65th-anniversary/admin/users").text
+    assert "member-editor@example.org" in users_page
+    assert "Editor" in users_page
+
+    assert editor.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": tok(editor, "/"),
+    }).status_code == 403
+    admin.post("/admin/users", data={
+        "action": "role", "uid": str(editor_id), "role": "editor",
+        "anniversary_access": "1", "logo_vote": "1",
+        "csrf": tok(admin, "/admin/users"),
+    })
+    editor_ballot = editor.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": tok(editor, "/"),
+    }, follow_redirects=True)
+    assert "top three choices have been saved" in editor_ballot.text
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("SELECT logo_vote FROM users WHERE id=?", (editor_id,)).fetchone()[0] == 1
+    conn.close()
+    removed_dual = admin.post("/65th-anniversary/admin/users", data={
+        "action": "deactivate_anniversary_user", "user_id": str(editor_id),
+        "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    }, follow_redirects=True)
+    assert "no longer has anniversary access" in removed_dual.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT role, active, anniversary_access, logo_vote
+        FROM users WHERE id=?""", (editor_id,)).fetchone() == ("editor", 1, 0, 0)
+    assert conn.execute("SELECT access_level FROM anniversary_family_members WHERE id=?",
+                        (unnamed["id"],)).fetchone()[0] == "none"
+    conn.close()
+    assert editor.get("/").status_code == 200
+    assert editor.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": tok(editor, "/"),
+    }).status_code == 403
+
+
 def test_anniversary_user_base_requires_admin_approval_and_limits_access(app):
     applicant = app.test_client()
+    request_page = applicant.get("/65th-anniversary/register")
+    assert "access to Bulletin editing" not in request_page.text
+    assert "logo voting" not in request_page.text
+    assert 'name="password"' not in request_page.text
+    assert "receive an email with a link to create your password" in request_page.text
+    assert "input[type=email]" in open(CSS).read()
     requested = applicant.post("/65th-anniversary/register", data={
         "display_name": "Anniversary Participant", "email": "participant@example.org",
-        "password": "participant-password", "again": "participant-password",
         "csrf": tok(applicant, "/65th-anniversary/register"),
     }, follow_redirects=True)
-    assert "account request was received" in requested.text
-    pending_login = login(applicant, "participant@example.org", "participant-password")
-    assert "awaiting administrator approval" in pending_login.text
+    assert "access request was received" in requested.text
 
     admin = setup_admin(app)
     review = admin.get("/admin/anniversary")
@@ -1025,14 +2372,32 @@ def test_anniversary_user_base_requires_admin_approval_and_limits_access(app):
         "action": "approve_anniversary_user", "user_id": str(user_id),
         "csrf": tok(admin, "/admin/anniversary"),
     }, follow_redirects=True)
-    assert "can now sign in" in approved.text
+    assert "approved and an access email was sent" in approved.text
+    assert "Bulletin" not in app.outbox[-1][2]
+    invitation = re.search(r"http\S*/register/\S+", app.outbox[-1][2]).group(0)
 
     member = app.test_client()
+    registration_path = "/register/" + invitation.rsplit("/", 1)[1]
+    completed = member.post(registration_path, data={
+        "new": "participant-password", "again": "participant-password",
+        "csrf": tok(member, registration_path),
+    }, follow_redirects=True)
+    assert completed.request.path == "/65th-anniversary"
     signed_in = login(member, "participant@example.org", "participant-password")
     assert signed_in.request.path == "/65th-anniversary"
     assert member.get("/", follow_redirects=True).request.path == "/65th-anniversary"
     assert member.get("/admin/anniversary").status_code == 403
     assert member.get("/admin/users").status_code == 403
+    with member.session_transaction() as session:
+        member_csrf = session["csrf"]
+    assert member.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": member_csrf,
+    }).status_code == 403
+    admin.post("/65th-anniversary/admin/users", data={
+        "action": "save_anniversary_permissions", "user_id": str(user_id),
+        "logo_vote": "1", "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    })
     ballot = member.post("/65th-anniversary/vote", data={
         "rank_1": "1", "rank_2": "2", "rank_3": "3",
         "csrf": tok(member, "/65th-anniversary/graphics"),
@@ -1079,6 +2444,132 @@ def test_roles(app):
     assert k.post("/bulletins/1/section/1", data={"body": "x", "csrf": tok(k, "/bulletins/1")}).status_code == 403
     assert k.post("/bulletins/1/section/5", data={"body": "Welcome!", "csrf": tok(k, "/bulletins/1")}).status_code == 302
     assert "Awaiting approval" in c.get("/bulletins/1").text
+
+
+def test_anniversary_access_is_independent_of_bulletin_role(app):
+    admin = setup_admin(app)
+    user = register_user(app, admin, "dual-access@example.org", "editor",
+                         anniversary_access=True, logo_vote=True)
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    uid = conn.execute("SELECT id FROM users WHERE email='dual-access@example.org'").fetchone()[0]
+    assert conn.execute("""SELECT role, anniversary_access, logo_vote FROM users WHERE id=?""",
+                        (uid,)).fetchone() == ("editor", 1, 1)
+    conn.close()
+
+    users_page = admin.get("/admin/users").text
+    assert "Anniversary Page Access" in users_page
+    assert "Logo Vote" in users_page
+    assert "dual-access@example.org" in admin.get("/65th-anniversary/admin/users").text
+
+    changed = admin.post("/admin/users", data={
+        "action": "role", "uid": str(uid), "role": "viewer",
+        "anniversary_access": "1", "logo_vote": "1",
+        "csrf": tok(admin, "/admin/users"),
+    }, follow_redirects=True)
+    assert changed.status_code == 200
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT role, anniversary_access, logo_vote FROM users WHERE id=?""",
+                        (uid,)).fetchone() == ("viewer", 1, 1)
+    conn.close()
+    assert user.get("/").status_code == 200
+    assert user.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": tok(user, "/"),
+    }, follow_redirects=True).status_code == 200
+
+    admin.post("/admin/users", data={
+        "action": "role", "uid": str(uid), "role": "viewer",
+        "csrf": tok(admin, "/admin/users"),
+    })
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT role, anniversary_access, logo_vote FROM users WHERE id=?""",
+                        (uid,)).fetchone() == ("viewer", 0, 0)
+    conn.close()
+    assert user.get("/").status_code == 200
+    assert user.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": tok(user, "/"),
+    }).status_code == 403
+
+
+def test_anniversary_section_permissions_control_rsvp_only_access(app):
+    admin = setup_admin(app)
+    member = register_user(app, admin, "section-access@example.org", "viewer",
+                           anniversary_access=True)
+    import sqlite3
+    conn = sqlite3.connect(app.config["DATABASE"])
+    user_id = conn.execute(
+        "SELECT id FROM users WHERE email='section-access@example.org'").fetchone()[0]
+    conn.execute("""INSERT INTO meta(k,v) VALUES('anniversary_rsvp_only','1')
+        ON CONFLICT(k) DO UPDATE SET v='1'""")
+    conn.commit()
+    conn.close()
+
+    for path in ("/65th-anniversary/graphics", "/65th-anniversary/history/stories",
+                 "/65th-anniversary/history/photos", "/65th-anniversary/teams",
+                 "/65th-anniversary/ministries"):
+        assert member.get(path).status_code == 404
+
+    saved = admin.post("/65th-anniversary/admin/users", data={
+        "action": "save_anniversary_permissions", "user_id": str(user_id),
+        "anniversary_areas": ["stories", "ministries"],
+        "logo_vote": "1", "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    }, follow_redirects=True)
+    assert "permissions were saved" in saved.text
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT area FROM anniversary_user_areas WHERE user_id=?
+        ORDER BY area""", (user_id,)).fetchall() == [("ministries",), ("stories",)]
+    conn.close()
+    assert member.get("/65th-anniversary/history/stories").status_code == 200
+    assert member.get("/65th-anniversary/history/stories/import").status_code == 200
+    assert member.get("/65th-anniversary/ministries").status_code == 200
+    assert member.get("/65th-anniversary/history/photos").status_code == 404
+    assert member.get("/65th-anniversary/teams").status_code == 404
+    assert member.get("/65th-anniversary/graphics").status_code == 404
+    assert member.post("/65th-anniversary/history/photos/upload", data={
+        "csrf": tok(member, "/65th-anniversary/history/stories"),
+    }).status_code == 404
+    navigation = member.get("/65th-anniversary").text
+    assert ">Stories</a>" in navigation and ">Ministries</a>" in navigation
+    assert ">Photos</a>" not in navigation and ">Teams &amp; Volunteers</a>" not in navigation
+    assert ">Graphics</a>" not in navigation
+
+    admin.post("/65th-anniversary/admin/users", data={
+        "action": "save_anniversary_permissions", "user_id": str(user_id),
+        "anniversary_areas": ["graphics", "photos"],
+        "csrf": tok(admin, "/65th-anniversary/admin/users"),
+    })
+    assert member.get("/65th-anniversary/graphics").status_code == 200
+    assert member.get("/65th-anniversary/history/photos").status_code == 200
+    assert member.get("/65th-anniversary/history/photos/import").status_code == 200
+    assert member.get("/65th-anniversary/history/stories").status_code == 404
+    assert member.post("/65th-anniversary/history/stories/add", data={
+        "csrf": tok(member, "/65th-anniversary/history/photos"),
+    }).status_code == 404
+    assert member.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": tok(member, "/65th-anniversary/graphics"),
+    }).status_code == 403
+
+    for path in ("/65th-anniversary/graphics", "/65th-anniversary/history/stories",
+                 "/65th-anniversary/history/photos", "/65th-anniversary/teams",
+                 "/65th-anniversary/ministries"):
+        assert admin.get(path).status_code == 200
+
+
+def test_admin_can_vote_without_anniversary_permission(app):
+    admin = setup_admin(app)
+    graphics = admin.get("/65th-anniversary/graphics")
+    assert graphics.status_code == 200
+    assert "Save my top three" in graphics.text
+    assert graphics.text.index("Approved-user ballot") < graphics.text.index('class="concept-grid"')
+    voted = admin.post("/65th-anniversary/vote", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        "csrf": tok(admin, "/65th-anniversary/graphics"),
+    }, follow_redirects=True)
+    assert "top three choices have been saved" in voted.text
 
 
 def test_alt_text_required(app):

@@ -1,29 +1,20 @@
-{% extends "anniversary_base.html" %}{% block title %}Anniversary History & Photos{% endblock %}
+{% extends "anniversary_base.html" %}{% block title %}Anniversary History Gathering{% endblock %}
 {% block content %}
 <div class="anniversary-page anniversary-subpage">
   <header class="anniversary-page-title">
     <p class="eyebrow">Remembering and sharing</p>
-    <h1>Parish History &amp; Historical Photos</h1>
-    <p>This page is reserved for verified parish stories, milestones, photographs, dates, and captions. No historical claims will be published until the source material is ready.</p>
+    <h1>Parish History Gathering</h1>
+    <p>Help gather verified stories, milestones, photographs, dates, and captions for the anniversary. Contributions are reviewed before they are published.</p>
   </header>
-  <section class="history-placeholder" aria-labelledby="history-stories">
-    <div>
-      <h2 id="history-stories">Historical stories and milestones</h2>
-      <p>Prepared and verified historical content will appear here in a readable timeline or story format.</p>
-    </div>
-    <div class="upload-ready-placeholder">
-      <h2>Content ready for future additions</h2>
-      <p>Dates, source notes, names, and approved copy can be added without changing the anniversary navigation or page structure.</p>
-    </div>
-  </section>
-  <section class="history-gallery" aria-labelledby="history-gallery-title">
-    <h2 id="history-gallery-title">Historical photo gallery</h2>
-    <p>Future photographs will include descriptive alternative text, verified dates when known, and captions that identify people or events accurately.</p>
-    <div class="history-photo-slots" aria-label="Placeholders for future historical photographs">
-      <div><span>Historical photo</span><small>Image, date, and caption</small></div>
-      <div><span>Historical photo</span><small>Image, date, and caption</small></div>
-      <div><span>Historical photo</span><small>Image, date, and caption</small></div>
-    </div>
+  <section class="history-gathering-links" aria-label="History gathering areas">
+    <a href="{{ url_for('anniversary_history_stories') }}">
+      <strong>Historical Stories &amp; Milestones</strong>
+      <span>Read published memories or submit a story manually, by PDF, or from a Word document.</span>
+    </a>
+    <a href="{{ url_for('anniversary_history_photos') }}">
+      <strong>Historical Photo Gallery</strong>
+      <span>Browse, search, favorite, organize, and contribute photographs for review.</span>
+    </a>
   </section>
 </div>
 {% endblock %}
