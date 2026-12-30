@@ -2467,6 +2467,23 @@ def create_app(config=None):
                                attendee_names=rsvp["attendee_names"].splitlines(),
                                bring_dish=rsvp["event_date"] == "2027-01-13")
 
+    @app.route("/65th-anniversary/rsvp/already-registered")
+    def anniversary_already_registered():
+        rsvp_id = session.get("anniversary_existing_rsvp_id")
+        if not rsvp_id:
+            return redirect(url_for("anniversary_rsvp_page"))
+        rsvp = db().execute("""SELECT r.*, e.title AS event_title, e.event_date
+            FROM anniversary_rsvps r
+            JOIN anniversary_events e ON e.id=r.event_id
+            WHERE r.id=?""", (rsvp_id,)).fetchone()
+        if not rsvp:
+            session.pop("anniversary_existing_rsvp_id", None)
+            return redirect(url_for("anniversary_rsvp_page"))
+        first_name = rsvp["name"].split()[0] if rsvp["name"].split() else rsvp["name"]
+        return render_template("anniversary_already_registered.html", rsvp=rsvp,
+                               first_name=first_name,
+                               attendee_names=rsvp["attendee_names"].splitlines())
+
     @app.route("/65th-anniversary/graphics")
     def anniversary_graphics():
         conn = db()
@@ -2844,12 +2861,31 @@ def create_app(config=None):
                 errors.append("The person submitting the RSVP must be one of the selected family members.")
             elif not family_has_members and attendee_names[0].casefold() != name.casefold():
                 errors.append("The first attendee name must be the person submitting the RSVP.")
-            if parishioner and conn.execute("""SELECT 1 FROM anniversary_rsvps
-                    WHERE event_id=? AND parishioner_id=?""", (event_id, parishioner["id"])).fetchone():
-                message = "This parish household already has an RSVP for this event."
-                if status["registration_open"]:
-                    message += " Contact Joanne Deithorn at 561-389-6660 to make a change."
-                errors.append(message)
+            existing_rsvp = (conn.execute("""SELECT id FROM anniversary_rsvps
+                WHERE event_id=? AND parishioner_id=?""",
+                                          (event_id, parishioner["id"])).fetchone()
+                             if parishioner else None)
+            if not existing_rsvp and not parishioner:
+                contact_conditions, contact_values = [], [event_id, name]
+                if email:
+                    contact_conditions.append("instr(lower(contact),lower(?))>0")
+                    contact_values.append(email)
+                if len(phone) >= 7:
+                    contact_conditions.append("instr(contact,?)>0")
+                    contact_values.append(phone)
+                if contact_conditions:
+                    existing_rsvp = conn.execute("""SELECT id FROM anniversary_rsvps
+                        WHERE event_id=? AND lower(trim(name))=lower(trim(?)) AND ("""
+                                                 + " OR ".join(contact_conditions) + ")",
+                                                 contact_values).fetchone()
+            if existing_rsvp:
+                conn.rollback()
+                session["anniversary_existing_rsvp_id"] = existing_rsvp["id"]
+                if verified_household_id:
+                    verified = dict(session.get("anniversary_verified_families") or {})
+                    verified.pop(str(event_id), None)
+                    session["anniversary_verified_families"] = verified
+                return redirect(url_for("anniversary_already_registered"))
             if parishioner and conn.execute("""SELECT 1 FROM anniversary_waitlist
                     WHERE event_id=? AND parishioner_id=?""", (event_id, parishioner["id"])).fetchone():
                 errors.append("This parish household is already on the waiting list for this event.")

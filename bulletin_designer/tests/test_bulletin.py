@@ -369,7 +369,11 @@ def test_anniversary_priority_rsvp_matches_imported_active_households(app):
         "party_count": "3", "attendee_names": "Rivera Family\nRivera Two\nRivera Three",
         "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
-    assert "already has an RSVP" in duplicate.text
+    assert duplicate.request.path == "/65th-anniversary/rsvp/already-registered"
+    assert "you are already registered" in duplicate.text
+    assert "You do not need to submit another RSVP" in duplicate.text
+    assert "Rivera Two" in duplicate.text
+    assert "561-389-6660" in duplicate.text
 
     app.config["ANNIVERSARY_TODAY"] = "2027-01-11"
     guests = public.post("/65th-anniversary/events/2/rsvp", data={
@@ -763,6 +767,21 @@ def test_anniversary_confirmed_rsvp_gets_personalized_confirmation_screen(app):
     assert "counted toward the 225-person capacity" in confirmed.text
 
 
+def test_anniversary_guest_duplicate_shows_existing_reservation(app):
+    app.config["ANNIVERSARY_TODAY"] = "2027-01-11"
+    client = app.test_client()
+    first = _public_rsvp(client, 1, "Morgan Visitor", party_count=2,
+                         attendee_names="Morgan Visitor\nCasey Visitor",
+                         email="morgan@example.org")
+    assert first.request.path == "/65th-anniversary/rsvp/confirmation"
+    duplicate = _public_rsvp(client, 1, "Morgan Visitor", party_count=2,
+                             attendee_names="Morgan Visitor\nCasey Visitor",
+                             email="morgan@example.org")
+    assert duplicate.request.path == "/65th-anniversary/rsvp/already-registered"
+    assert "Morgan, you are already registered" in duplicate.text
+    assert "Casey Visitor" in duplicate.text
+
+
 def test_anniversary_waitlist_does_not_show_confirmation_screen(app):
     _insert_anniversary_rsvp(app, 225)
     client = app.test_client()
@@ -770,6 +789,13 @@ def test_anniversary_waitlist_does_not_show_confirmation_screen(app):
     assert waitlisted.request.path == "/65th-anniversary/rsvp"
     assert "You are on the waiting list" in waitlisted.text
     assert "thank you for your RSVP!" not in waitlisted.text
+
+
+def test_anniversary_rsvp_messages_are_prominent():
+    css = open(CSS).read()
+    assert ".anniversary-site .flash" in css
+    assert "border-left-width: 10px" in css
+    assert "font: bold 16pt" in css
 
 
 def test_anniversary_capacity_accepts_225th_attendee_and_waitlists_overage(app):

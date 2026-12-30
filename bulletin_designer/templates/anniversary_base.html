@@ -9,7 +9,7 @@
     </a>
     <nav aria-label="Anniversary">
       <a href="{{ url_for('anniversary') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary' }}>Home</a>
-      <a href="{{ url_for('anniversary_rsvp_page') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_rsvp_page', 'anniversary_rsvp', 'anniversary_rsvp_confirmation') }}>RSVP</a>
+      <a href="{{ url_for('anniversary_rsvp_page') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_rsvp_page', 'anniversary_rsvp', 'anniversary_rsvp_confirmation', 'anniversary_already_registered') }}>RSVP</a>
       <a href="{{ url_for('anniversary_teams') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_teams', 'anniversary_volunteer') }}>Teams &amp; Volunteers</a>
       <a href="{{ url_for('anniversary_ministries') }}" {{ 'aria-current=page' if request.endpoint in ('anniversary_ministries', 'anniversary_ministry_idea') }}>Ministries</a>
       <a href="{{ url_for('anniversary_graphics') }}" {{ 'aria-current=page' if request.endpoint == 'anniversary_graphics' }}>Graphics</a>

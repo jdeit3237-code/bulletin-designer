@@ -70,6 +70,14 @@ header.site button { background: none; border: 0; cursor: pointer; }
 main { max-width: 1000px; margin: 1.5em auto; padding: 0 1.2em; }
 .flash { padding: .6em 1em; border-left: 6px solid; margin: 1em 0; background: #f3f6fa; }
 .flash.error { border-color: var(--err); color: var(--err); } .flash.ok { border-color: var(--ok); color: var(--ok); }
+.anniversary-site .flash { position: relative; margin: 1.25em auto; padding: 1em 1.25em 1em 3.5em;
+  border: 3px solid; border-left-width: 10px; border-radius: .65em; background: #fff;
+  box-shadow: 0 .4em 1.2em rgba(5, 48, 83, .18); font: bold 16pt/1.45 "Helvetica Neue", Arial, sans-serif; }
+.anniversary-site .flash::before { position: absolute; left: .8em; top: 50%; transform: translateY(-50%);
+  display: grid; place-items: center; width: 1.5em; height: 1.5em; border-radius: 50%;
+  color: #fff; font-size: 16pt; }
+.anniversary-site .flash.ok::before { content: "✓"; background: var(--ok); }
+.anniversary-site .flash.error::before { content: "!"; background: var(--err); }
 label { display: block; font-weight: bold; margin: .9em 0 .2em; }
 input[type=text], input[type=password], input[type=date], input[type=number], select, textarea, input[type=file] {
   width: 100%; font: inherit; padding: .5em; border: 2px solid #5b6b80; border-radius: 4px; }
@@ -674,6 +682,7 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .anniversary-confirmation-details { margin: 1.5em auto; padding: 1em 1.5em;
   text-align: left; background: #f3f6fa; border-left: 6px solid var(--ann-blue); }
 .anniversary-confirmation-status { font-weight: bold; color: var(--ok); }
+.already-registered { border-color: var(--ann-blue); }
 .rsvp-roster-search { display: grid; grid-template-columns: minmax(16em, 1fr) minmax(14em, .7fr) auto auto;
   gap: .75em; align-items: end; margin: 1.25em 0; padding: 1em; background: #f3f6fa; border-radius: .6em; }
 .rsvp-roster-search label { grid-row: 1; }
