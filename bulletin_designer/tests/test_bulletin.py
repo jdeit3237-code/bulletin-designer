@@ -566,6 +566,114 @@ def test_anniversary_family_lookup_shows_members_and_saves_selected_attendees(ap
     assert linked == [("Pat Rivera",), ("Alex Rivera",)]
 
 
+def test_anniversary_family_lookup_includes_inactive_and_excludes_disallowed_members(app):
+    conn = sqlite3.connect(app.config["DATABASE"])
+    household_id = conn.execute("""INSERT INTO anniversary_parishioners
+        (household_name,email,phone,household_size,active,notes,created,first_name,last_name)
+        VALUES(?,?,?,?,1,'','2026-12-01T12:00:00',?,?)""",
+                                ("Serth Family", "serth@example.org", "5184956207", 2,
+                                 "Mary Lou", "Serth")).lastrowid
+    members = [
+        ("Mary Lou", "Wife", "Active", "Active"),
+        ("John", "Unknown", "Inactive", "Active"),
+        ("Moved", "Unknown", "Active", "Moved"),
+        ("Deceased", "Unknown", "Deceased", "Active"),
+        ("Unknown", "Unknown", "Unknown", "Active"),
+    ]
+    member_ids = {}
+    for first_name, member_type, member_status, family_group in members:
+        member_ids[first_name] = conn.execute("""INSERT INTO anniversary_family_members
+            (parishioner_id,first_name,last_name,member_type,registered,active,
+             family_group,member_status,created)
+            VALUES(?,?,?,?,1,?,?,?,?)""",
+                                              (household_id, first_name, "Serth", member_type,
+                                               1 if member_status == "Active" else 0,
+                                               family_group, member_status,
+                                               "2026-12-01T12:00:00")).lastrowid
+    conn.commit()
+    conn.close()
+    app.config["ANNIVERSARY_TODAY"] = "2026-12-28"
+    client = app.test_client()
+
+    found = client.post("/65th-anniversary/events/1/family", data={
+        "email": "serth@example.org", "phone": "", "first_name": "", "last_name": "",
+        "csrf": tok(client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Mary Lou Serth" in found.text
+    assert "John Serth" in found.text
+    assert "Moved Serth" not in found.text
+    assert "Deceased Serth" not in found.text
+    assert "Unknown Serth" not in found.text
+
+    rejected = client.post("/65th-anniversary/events/1/rsvp", data={
+        "name": "Mary Lou Serth", "email": "serth@example.org", "phone": "",
+        "family_members": [str(member_ids["Mary Lou"]), str(member_ids["Moved"])],
+        "registrant_type": "registered", "notes": "",
+        "csrf": tok(client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Select at least one listed family member who will attend" in rejected.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("SELECT COUNT(*) FROM anniversary_rsvps").fetchone()[0] == 0
+    conn.close()
+
+    saved = client.post("/65th-anniversary/events/1/rsvp", data={
+        "name": "Mary Lou Serth", "email": "serth@example.org", "phone": "",
+        "family_members": [str(member_ids["Mary Lou"]), str(member_ids["John"])],
+        "registrant_type": "registered", "notes": "",
+        "csrf": tok(client, "/65th-anniversary/rsvp"),
+    }, follow_redirects=True)
+    assert "Your RSVP has been received" in saved.text
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("""SELECT party_count,attendee_names FROM anniversary_rsvps
+        WHERE event_id=1""").fetchone() == (2, "Mary Lou Serth\nJohn Serth")
+    conn.close()
+
+
+def test_member_directory_import_preserves_existing_reservations(app):
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.execute("""INSERT INTO anniversary_rsvps
+        (event_id,name,contact,party_count,notes,created,attendee_names,registrant_type)
+        VALUES(1,'Existing RSVP','existing@example.org',2,'keep','2026-12-29T12:00:00',
+               'Existing One\nExisting Two','registered')""")
+    conn.execute("""INSERT INTO anniversary_waitlist
+        (event_id,name,contact,party_count,notes,created,attendee_names,registrant_type)
+        VALUES(1,'Existing Waitlist','wait@example.org',1,'keep','2026-12-29T12:05:00',
+               'Existing Waitlist','guest')""")
+    before_rsvp = conn.execute("SELECT * FROM anniversary_rsvps").fetchall()
+    before_waitlist = conn.execute("SELECT * FROM anniversary_waitlist").fetchall()
+    conn.commit()
+    conn.close()
+    member_export = (
+        "Member Last,Member First,Family Last Name,Member DUID,Registered,Family Group,"
+        "Member E-Mail,Member Status,Member Type,Family DUID,Home Phone,Mobile Phone\n"
+        "Serth,John,Serth,475430,Yes,Active,,Inactive,Unknown,179095,518-495-6207,\n"
+        "Serth,Mary Lou,Serth,868694,Yes,Active,serth@example.org,Active,Wife,179095,"
+        "518-495-6207,\n"
+        "Serth,Former,Serth,999001,Yes,Moved,,Active,Unknown,179095,518-495-6207,\n"
+        "Other,Person,Other,999002,Yes,Active,,Deceased,Head,200000,555-111-2222,\n"
+    ).encode()
+    admin = setup_admin(app)
+    imported = admin.post("/admin/anniversary", data={
+        "action": "import_parishioners", "replace": "1",
+        "parishioner_csv": (io.BytesIO(member_export), "MemberList.csv"),
+        "csrf": tok(admin, "/admin/anniversary"),
+    }, content_type="multipart/form-data", follow_redirects=True)
+    assert "2 RSVP-eligible, 2 excluded by status" in imported.text
+    assert "Existing RSVPs and waitlist entries were unchanged" in imported.text
+
+    conn = sqlite3.connect(app.config["DATABASE"])
+    assert conn.execute("SELECT * FROM anniversary_rsvps").fetchall() == before_rsvp
+    assert conn.execute("SELECT * FROM anniversary_waitlist").fetchall() == before_waitlist
+    household = conn.execute("""SELECT id,household_size,active FROM anniversary_parishioners
+        WHERE external_family_id='179095'""").fetchone()
+    assert household[1:] == (2, 1)
+    assert conn.execute("""SELECT parishioner_id,member_status FROM anniversary_family_members
+        WHERE external_member_id='475430'""").fetchone() == (household[0], "Inactive")
+    assert conn.execute("""SELECT parishioner_id FROM anniversary_family_members
+        WHERE external_member_id='868694'""").fetchone()[0] == household[0]
+    conn.close()
+
+
 def test_anniversary_family_lookup_accepts_separate_first_and_last_name(app):
     conn = sqlite3.connect(app.config["DATABASE"])
     household_id = conn.execute("""INSERT INTO anniversary_parishioners

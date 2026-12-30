@@ -363,18 +363,18 @@
 {% endfor %}
 </div>
 
-<h2>Active parishioner priority list</h2>
-<p>This private list verifies priority RSVPs by registered email or phone. It is never shown on public anniversary pages.</p>
+<h2>Parishioner priority list</h2>
+<p>This private list verifies priority RSVPs by registered email, phone, or family member name. Active and inactive registered members may RSVP; moved, deceased, retired, and unknown members are excluded.</p>
 <details class="admin-add-event">
-  <summary>Upload active parishioner households</summary>
+  <summary>Upload ParishSOFT member directory</summary>
   <form method="post" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="{{ csrf() }}">
     <input type="hidden" name="action" value="import_parishioners">
     <label for="parishioner-csv">CSV file</label>
     <input id="parishioner-csv" name="parishioner_csv" type="file" accept=".csv,text/csv" required>
-    <p class="small">Use columns: <code>household_name,first_name,last_name,email,phone,household_size,notes</code>. First and last name make lookup and sorting easier. Each row needs a household name (or first/last name), an email or phone, and a household size from 1 to 50.</p>
-    <label><input name="replace" type="checkbox" value="1"> Deactivate households missing from this upload (use for a complete replacement list)</label>
-    <p><button class="btn">Import parishioner list</button></p>
+    <p class="small">Upload the ParishSOFT Member List CSV with Member DUID and Family DUID columns. Registered members with Active or Inactive member status are eligible. Moved, Deceased, Retired, Unknown, and unregistered members remain stored for audit but cannot be selected. This import updates only the family directory and never changes existing RSVPs or waitlist entries.</p>
+    <label><input name="replace" type="checkbox" value="1" checked> Mark directory records missing from this complete export as unavailable</label>
+    <p><button class="btn">Import member directory</button></p>
   </form>
 </details>
 <details class="admin-add-event">
