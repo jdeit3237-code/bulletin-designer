@@ -631,8 +631,10 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
   align-items: center; margin: 0 -1.2em 2em; padding: clamp(2.5em, 7vw, 5em) max(1.2em, calc((100vw - 1140px) / 2));
   color: #fff; background: radial-gradient(circle at 85% 20%, rgba(23,105,170,.75), transparent 35%),
   linear-gradient(135deg, var(--ann-navy), var(--ann-blue)); border-bottom: 8px solid var(--ann-gold); }
+.anniversary-hero-copy, .featured-concept { width: 100%; }
 .anniversary-hero .eyebrow, .anniversary-page-title .eyebrow { color: var(--ann-gold-light); }
-.anniversary-hero h1 { max-width: 760px; margin: .15em 0; color: #fff; font: bold clamp(32pt, 6vw, 56pt)/1.05 "Playfair Display", Georgia, serif; }
+.anniversary-hero h1 { max-width: 760px; margin: .15em 0; color: #fff; overflow-wrap: normal; word-break: normal;
+  font: bold clamp(32pt, 6vw, 56pt)/1.05 "Playfair Display", Georgia, serif; }
 .anniversary-lead { max-width: 760px; font-size: 16pt; }
 .anniversary-actions { display: flex; flex-wrap: wrap; gap: .6em; }
 .anniversary-site .anniversary-jump { background: var(--ann-gold-light); color: var(--ann-navy); }

@@ -2771,8 +2771,7 @@ def create_app(config=None):
                                                                [verified_household_id,
                                                                 *unique_member_ids]).fetchall()
                     if (not selected_family_members
-                            or len(selected_family_members) != len(unique_member_ids)
-                            or len(unique_member_ids) != len(family_member_ids)):
+                            or len(selected_family_members) != len(unique_member_ids)):
                         errors.append("Select at least one listed family member who will attend.")
                     else:
                         attendee_names = [" ".join(part for part in (
@@ -2933,7 +2932,7 @@ def create_app(config=None):
                 for member in selected_family_members:
                     member_name = " ".join(part for part in (
                         member["first_name"], member["last_name"]) if part).strip()
-                    conn.execute("""INSERT INTO anniversary_rsvp_members
+                    conn.execute("""INSERT OR IGNORE INTO anniversary_rsvp_members
                         (rsvp_id,family_member_id,member_name) VALUES(?,?,?)""",
                                  (cursor.lastrowid, member["id"], member_name))
             conn.commit()

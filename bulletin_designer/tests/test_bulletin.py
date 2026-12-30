@@ -551,7 +551,7 @@ def test_anniversary_family_lookup_shows_members_and_saves_selected_attendees(ap
 
     saved = client.post("/65th-anniversary/events/1/rsvp", data={
         "name": "Alex Rivera", "email": "rivera@example.org", "phone": "",
-        "family_members": [str(member_ids[0]), str(member_ids[1])],
+        "family_members": [str(member_ids[0]), str(member_ids[0]), str(member_ids[1])],
         "registrant_type": "registered", "notes": "",
         "csrf": tok(client, "/65th-anniversary/rsvp"),
     }, follow_redirects=True)
