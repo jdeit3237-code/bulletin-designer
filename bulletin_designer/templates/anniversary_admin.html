@@ -1,7 +1,8 @@
 {% extends "base.html" %}{% block title %}Anniversary events and RSVPs{% endblock %}
 {% block content %}
 <h1>65th Anniversary events and RSVPs</h1>
-<p><a class="btn secondary" href="{{ url_for('anniversary') }}">View the public anniversary page</a></p>
+<p><a class="btn" href="{{ url_for('anniversary_rsvp_roster') }}">Open the RSVP roster</a>
+  <a class="btn secondary" href="{{ url_for('anniversary') }}">View the public anniversary page</a></p>
 
 {% if g.user.role == 'admin' %}
 <h2>Anniversary user base</h2>

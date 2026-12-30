@@ -21,7 +21,7 @@
       <a href="{{ url_for('password') }}">My account</a>
       {% elif g.user.role == 'choir' %}<a href="{{ url_for('choir_find') }}">Choir music</a>{% else %}
       <a href="{{ url_for('dashboard') }}">Bulletins</a>
-      {% if g.user.role in ('admin','editor') %}<a href="{{ url_for('anniversary_admin') }}">Anniversary RSVPs</a><a href="{{ url_for('users') }}">Users</a>{% endif %}{% if g.user.role == 'admin' %}<a href="{{ url_for('sections_admin') }}">Sections</a>{% endif %}
+      {% if g.user.role in ('admin','editor') %}<a href="{{ url_for('anniversary_rsvp_roster') }}">RSVP Roster</a><a href="{{ url_for('anniversary_admin') }}">Anniversary Admin</a><a href="{{ url_for('users') }}">Users</a>{% endif %}{% if g.user.role == 'admin' %}<a href="{{ url_for('sections_admin') }}">Sections</a>{% endif %}
       {% if has_area('library') %}<a href="{{ url_for('library') }}">Photo library</a>{% endif %}
       {% if has_area('browse') %}<a href="{{ url_for('library_browse') }}">Browse photos</a>{% endif %}
       {% if has_area('ads') %}<a href="{{ url_for('ads') }}">Advertisements</a>{% endif %}

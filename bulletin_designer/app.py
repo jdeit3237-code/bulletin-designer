@@ -7094,6 +7094,66 @@ def create_app(config=None):
                                ministries=ministries, ministry_ideas=ministry_ideas,
                                anniversary_users=anniversary_users)
 
+    @app.route("/admin/anniversary/rsvps")
+    @need("admin", "editor")
+    def anniversary_rsvp_roster():
+        conn = db()
+        search = request.args.get("q", "").strip()[:120]
+        try:
+            event_id = int(request.args.get("event_id", 0))
+        except ValueError:
+            event_id = 0
+        filters, values = [], []
+        if event_id:
+            filters.append("r.event_id=?")
+            values.append(event_id)
+        if search:
+            filters.append("""(lower(r.name) LIKE lower(?)
+                OR lower(r.contact) LIKE lower(?)
+                OR lower(r.attendee_names) LIKE lower(?))""")
+            term = f"%{search}%"
+            values.extend((term, term, term))
+        where = " WHERE " + " AND ".join(filters) if filters else ""
+        rsvps = conn.execute("""SELECT r.*, e.event_date, e.title AS event_title
+            FROM anniversary_rsvps r JOIN anniversary_events e ON e.id=r.event_id"""
+                              + where
+                              + " ORDER BY e.event_date, lower(r.name), r.created, r.id",
+                              values).fetchall()
+
+        waitlist_filters, waitlist_values = [], []
+        if event_id:
+            waitlist_filters.append("w.event_id=?")
+            waitlist_values.append(event_id)
+        if search:
+            waitlist_filters.append("""(lower(w.name) LIKE lower(?)
+                OR lower(w.contact) LIKE lower(?)
+                OR lower(w.attendee_names) LIKE lower(?))""")
+            waitlist_values.extend((term, term, term))
+        waitlist_where = (" WHERE " + " AND ".join(waitlist_filters)
+                          if waitlist_filters else "")
+        waitlist = conn.execute("""SELECT w.*, e.event_date, e.title AS event_title,
+            1 + (SELECT COUNT(*) FROM anniversary_waitlist earlier
+                 WHERE earlier.event_id=w.event_id
+                 AND (earlier.created<w.created OR
+                      (earlier.created=w.created AND earlier.id<w.id))) AS queue_position
+            FROM anniversary_waitlist w JOIN anniversary_events e ON e.id=w.event_id"""
+                                 + waitlist_where
+                                 + " ORDER BY e.event_date, w.created, w.id",
+                                 waitlist_values).fetchall()
+        events = conn.execute("""SELECT e.*,
+            (SELECT COUNT(*) FROM anniversary_rsvps r WHERE r.event_id=e.id) AS response_count,
+            (SELECT COALESCE(SUM(r.party_count),0) FROM anniversary_rsvps r
+             WHERE r.event_id=e.id) AS attendee_count,
+            (SELECT COUNT(*) FROM anniversary_waitlist w
+             WHERE w.event_id=e.id) AS waitlist_count
+            FROM anniversary_events e ORDER BY e.event_date, e.position, e.id""").fetchall()
+        confirmed_attendees = sum(rsvp["party_count"] for rsvp in rsvps)
+        waiting_attendees = sum(entry["party_count"] for entry in waitlist)
+        return render_template("anniversary_rsvp_roster.html", events=events, rsvps=rsvps,
+                               waitlist=waitlist, search=search, event_id=event_id,
+                               confirmed_attendees=confirmed_attendees,
+                               waiting_attendees=waiting_attendees)
+
     @app.route("/admin/users", methods=["GET", "POST"])
     @need("admin", "editor")
     def users():

@@ -1,0 +1,87 @@
+{% extends "base.html" %}{% block title %}Anniversary RSVP Roster{% endblock %}
+{% block content %}
+<h1>65th Anniversary RSVP roster</h1>
+<p>This private page lists confirmed attendees and the waiting list without the other anniversary administration settings.</p>
+<p><a class="btn secondary" href="{{ url_for('anniversary_admin') }}">Anniversary administration</a>
+  <a class="btn secondary" href="{{ url_for('anniversary_rsvp_page') }}">View public RSVP page</a></p>
+
+<form method="get" class="rsvp-roster-search">
+  <label for="roster-search">Search by registrant, attendee, email, or phone</label>
+  <input id="roster-search" name="q" type="search" value="{{ search }}" placeholder="Enter a name, email, or phone">
+  <label for="roster-event">Event</label>
+  <select id="roster-event" name="event_id">
+    <option value="">All events</option>
+    {% for event in events %}
+    <option value="{{ event.id }}" {{ 'selected' if event_id == event.id }}>
+      {{ long_date(event.event_date) }} — {{ event.title or 'Anniversary event' }}
+    </option>
+    {% endfor %}
+  </select>
+  <button class="btn">Search roster</button>
+  {% if search or event_id %}<a class="btn secondary" href="{{ url_for('anniversary_rsvp_roster') }}">Clear search</a>{% endif %}
+</form>
+
+<div class="rsvp-roster-summary">
+  <div><strong>{{ rsvps|length }}</strong><span>confirmed RSVP response{{ '' if rsvps|length == 1 else 's' }}</span></div>
+  <div><strong>{{ confirmed_attendees }}</strong><span>confirmed attendee{{ '' if confirmed_attendees == 1 else 's' }}</span></div>
+  <div><strong>{{ waitlist|length }}</strong><span>waiting-list part{{ 'y' if waitlist|length == 1 else 'ies' }}</span></div>
+  <div><strong>{{ waiting_attendees }}</strong><span>people waiting</span></div>
+</div>
+
+{% for event in events %}
+{% set event_rsvps = rsvps|selectattr('event_id', 'equalto', event.id)|list %}
+{% if event_rsvps %}
+<section class="rsvp-roster-event">
+  <h2>{{ long_date(event.event_date) }} — {{ event.title or '65th Anniversary event' }}</h2>
+  <p><strong>{{ event_rsvps|sum(attribute='party_count') }} confirmed attendee{{ '' if event_rsvps|sum(attribute='party_count') == 1 else 's' }}</strong> in {{ event_rsvps|length }} RSVP response{{ '' if event_rsvps|length == 1 else 's' }}.</p>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Registrant</th><th>Contact</th><th>Party</th><th>People attending</th><th>Notes</th><th>Received</th></tr></thead>
+      <tbody>
+      {% for rsvp in event_rsvps %}
+        <tr>
+          <td><strong>{{ rsvp.name }}</strong></td>
+          <td>{{ rsvp.contact }}</td>
+          <td>{{ rsvp.party_count }}</td>
+          <td>
+            {% if rsvp.attendee_names %}
+            <ul class="compact-list">{% for attendee in rsvp.attendee_names.splitlines() %}<li>{{ attendee }}</li>{% endfor %}</ul>
+            {% else %}<span class="small">Names not recorded for this legacy RSVP.</span>{% endif %}
+          </td>
+          <td>{{ rsvp.notes or '—' }}</td>
+          <td>{{ rsvp.created[:10] }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endfor %}
+{% if not rsvps %}<p>No confirmed RSVPs match this search.</p>{% endif %}
+
+<section class="rsvp-roster-event">
+  <h2>Waiting list</h2>
+  <p>Waiting-list attendees are not included in the confirmed 225-person capacity.</p>
+  <div class="table-scroll">
+    <table>
+      <thead><tr><th>Event</th><th>Position</th><th>Registrant</th><th>Contact</th><th>Party</th><th>People waiting</th><th>Notes</th></tr></thead>
+      <tbody>
+      {% for entry in waitlist %}
+        <tr>
+          <td>{{ long_date(entry.event_date) }}<br>{{ entry.event_title }}</td>
+          <td>{{ entry.queue_position }}</td>
+          <td><strong>{{ entry.name }}</strong></td>
+          <td>{{ entry.contact }}</td>
+          <td>{{ entry.party_count }}</td>
+          <td>{% if entry.attendee_names %}<ul class="compact-list">{% for attendee in entry.attendee_names.splitlines() %}<li>{{ attendee }}</li>{% endfor %}</ul>{% else %}—{% endif %}</td>
+          <td>{{ entry.notes or '—' }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="7">No waiting-list entries match this search.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

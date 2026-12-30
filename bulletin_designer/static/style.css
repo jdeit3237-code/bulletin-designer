@@ -674,6 +674,16 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
 .anniversary-confirmation-details { margin: 1.5em auto; padding: 1em 1.5em;
   text-align: left; background: #f3f6fa; border-left: 6px solid var(--ann-blue); }
 .anniversary-confirmation-status { font-weight: bold; color: var(--ok); }
+.rsvp-roster-search { display: grid; grid-template-columns: minmax(16em, 1fr) minmax(14em, .7fr) auto auto;
+  gap: .75em; align-items: end; margin: 1.25em 0; padding: 1em; background: #f3f6fa; border-radius: .6em; }
+.rsvp-roster-search label { grid-row: 1; }
+.rsvp-roster-search input, .rsvp-roster-search select { grid-row: 2; }
+.rsvp-roster-summary { display: grid; grid-template-columns: repeat(4, minmax(9em, 1fr)); gap: 1em; margin: 1.25em 0; }
+.rsvp-roster-summary > div { padding: 1em; text-align: center; background: var(--ann-navy); color: #fff; border-radius: .6em; }
+.rsvp-roster-summary strong { display: block; color: var(--ann-gold-light); font-size: 24pt; }
+.rsvp-roster-summary span { display: block; }
+.rsvp-roster-event { margin: 1.5em 0; }
+.compact-list { margin: 0; padding-left: 1.25em; }
 .rsvp-event-card { display: grid; grid-template-columns: minmax(16em, .8fr) minmax(0, 1.2fr); overflow: hidden;
   border: 2px solid #c5d8e8; border-radius: 14px; background: #fff; box-shadow: 0 5px 18px rgba(6,43,79,.1); scroll-margin-top: 7em; }
 .rsvp-event-heading { padding: 1.5em; color: #fff; background: linear-gradient(145deg, var(--ann-navy), var(--ann-blue)); border-right: 5px solid var(--ann-gold); }
@@ -754,6 +764,8 @@ table.cs-wrap { border-collapse: collapse; table-layout: fixed; border-spacing: 
   .concept-grid figure { max-width: 620px; margin: 0 auto; }
 }
 @media (max-width: 700px) {
+  .rsvp-roster-search, .rsvp-roster-summary { grid-template-columns: 1fr; }
+  .rsvp-roster-search label, .rsvp-roster-search input, .rsvp-roster-search select { grid-row: auto; }
   .anniversary-callout, .anniversary-links, .history-placeholder, .history-photo-slots { display: block; }
   .anniversary-links a, .history-photo-slots div { margin-bottom: 1em; }
   .anniversary-event { grid-template-columns: 1fr; }

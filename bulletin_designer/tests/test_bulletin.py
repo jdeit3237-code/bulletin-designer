@@ -424,6 +424,41 @@ def test_anniversary_admin_can_backfill_legacy_attendee_names(app):
     conn.close()
 
 
+def test_anniversary_rsvp_roster_is_private_searchable_and_separate(app):
+    _insert_anniversary_rsvp(app, 2)
+    conn = sqlite3.connect(app.config["DATABASE"])
+    conn.execute("""UPDATE anniversary_rsvps
+        SET name='Joanne Deithorn',contact='joanne@example.org',
+            attendee_names='Joanne Deithorn\nGuest Person',notes='Bring serving spoon'
+        WHERE id=1""")
+    conn.execute("""INSERT INTO anniversary_waitlist
+        (event_id,name,contact,party_count,notes,created,attendee_names,registrant_type)
+        VALUES(1,'Waiting Family','waiting@example.org',3,'','2026-12-29T12:00:00',
+               'Waiting One\nWaiting Two\nWaiting Three','guest')""")
+    conn.commit()
+    conn.close()
+
+    public = app.test_client()
+    assert public.get("/admin/anniversary/rsvps").status_code == 302
+
+    admin = setup_admin(app)
+    roster = admin.get("/admin/anniversary/rsvps")
+    assert roster.status_code == 200
+    assert "65th Anniversary RSVP roster" in roster.text
+    assert "Joanne Deithorn" in roster.text
+    assert "Guest Person" in roster.text
+    assert "Bring serving spoon" in roster.text
+    assert "2 confirmed attendees" in roster.text
+    assert "Waiting Family" in roster.text
+    assert "<strong>3</strong><span>people waiting</span>" in roster.text
+
+    searched = admin.get("/admin/anniversary/rsvps?q=Guest+Person")
+    assert "Joanne Deithorn" in searched.text
+    assert "Waiting Family" not in searched.text
+    missing = admin.get("/admin/anniversary/rsvps?q=missing")
+    assert "No confirmed RSVPs match this search" in missing.text
+
+
 def _public_rsvp(client, event_id, name, party_count=1, registrant_type="guest",
                  attendee_names=None, email=None):
     path = "/65th-anniversary/rsvp"
