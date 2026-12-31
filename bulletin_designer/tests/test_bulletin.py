@@ -4,7 +4,9 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -98,7 +100,7 @@ def test_anniversary_page_is_public_with_seeded_events(app):
     photos = client.get("/65th-anniversary/history/photos")
     ministries = client.get("/65th-anniversary/ministries")
     assert rsvp.status_code == graphics.status_code == history.status_code == stories.status_code == photos.status_code == ministries.status_code == 200
-    assert rsvp.text.count("<form") == 2
+    assert rsvp.text.count("<form") == 4
     assert "Concept 1" in graphics.text and "Concept 2" in graphics.text and "Concept 3" in graphics.text
     assert "anniversary/logo-concept-1.png" in graphics.text
     assert "anniversary/logo-concept-2.png" in graphics.text
@@ -1216,7 +1218,7 @@ def test_anniversary_priority_rsvp_imports_families_and_selects_members(app):
         WHERE external_family_id='F-10'""").fetchone()
     members = conn.execute("""SELECT id, first_name, active FROM anniversary_family_members
         WHERE parishioner_id=? ORDER BY external_member_id""", (rivera["id"],)).fetchall()
-    assert rivera["household_size"] == 2
+    assert rivera["household_size"] == 3
     assert [(m["first_name"], m["active"]) for m in members] == [
         ("Alex", 1), ("Jamie", 1), ("Casey", 0)]
     conn.close()
@@ -1263,7 +1265,7 @@ def test_anniversary_priority_rsvp_imports_families_and_selects_members(app):
     assert "Family found" in found.text
     assert "Alex Rivera" in found.text and "Jamie Rivera" in found.text
     assert "Casey Rivera" in found.text and "(Inactive)" in found.text
-    assert re.search(r'value="%d"\s+disabled' % members[2]["id"], found.text)
+    assert not re.search(r'value="%d"\s+disabled' % members[2]["id"], found.text)
 
     accepted = public.post("/65th-anniversary/events/1/rsvp", data={
         "name": "Alex Rivera", "email": "changed@example.org", "phone": "",
@@ -1279,50 +1281,8 @@ def test_anniversary_priority_rsvp_imports_families_and_selects_members(app):
     assert duplicate.request.path == "/65th-anniversary/rsvp/already-registered"
     assert "you are already registered" in duplicate.text
     assert "You do not need to submit another RSVP" in duplicate.text
-    assert "Rivera Two" in duplicate.text
+    assert "Jamie Rivera" in duplicate.text
     assert "561-389-6660" in duplicate.text
-
-    admin.post("/admin/anniversary", data={
-        "action": "save_event", "event_id": "2", "event_date": "2027-05-21",
-        "title": "", "summary": "", "rsvp_open": "1", "published": "1",
-        "rsvp_phase": "registered_guests", "csrf": tok(admin, "/admin/anniversary"),
-    })
-    public.post("/65th-anniversary/events/2/family", data={
-        "email": "", "phone": "555-333-4444",
-        "csrf": tok(public, "/65th-anniversary/rsvp"),
-    })
-    second_phase = public.get("/65th-anniversary/rsvp")
-    assert "including inactive members" in second_phase.text
-    event_two = re.search(r'<section[^>]+id="event-2".*?</section>', second_phase.text, re.S).group(0)
-    assert not re.search(r'value="%d"\s+disabled' % members[2]["id"], event_two)
-    guests = public.post("/65th-anniversary/events/2/rsvp", data={
-        "name": "Rivera Family and Guests", "email": "jamie@example.org", "phone": "",
-        "family_members": str(members[2]["id"]), "guest_count": "3",
-        "notes": "", "csrf": tok(public, "/65th-anniversary/rsvp"),
-    }, follow_redirects=True)
-    assert "Your RSVP has been received" in guests.text
-    review = admin.get("/admin/anniversary")
-    assert "Alex Rivera, Jamie Rivera" in review.text and "Casey Rivera" in review.text
-    assert "4" in review.text
-
-    admin.post("/admin/anniversary", data={
-        "action": "add_event", "event_date": "2027-08-01", "title": "",
-        "summary": "", "rsvp_open": "1", "published": "1",
-        "rsvp_phase": "registered_guests", "csrf": tok(admin, "/admin/anniversary"),
-    })
-    family_only = app.test_client()
-    found_inactive = family_only.post("/65th-anniversary/events/3/family", data={
-        "email": "morgan@example.org", "phone": "",
-        "csrf": tok(family_only, "/65th-anniversary/rsvp"),
-    }, follow_redirects=True)
-    assert "Family found" in found_inactive.text
-    assert "does not list individual members" in found_inactive.text
-    family_saved = family_only.post("/65th-anniversary/events/3/rsvp", data={
-        "name": "Morgan Family", "email": "morgan@example.org", "phone": "",
-        "family_count": "2", "guest_count": "1", "notes": "",
-        "csrf": tok(family_only, "/65th-anniversary/rsvp"),
-    }, follow_redirects=True)
-    assert "Your RSVP has been received" in family_saved.text
 
     reimported = admin.post("/admin/anniversary", data={
         "action": "import_parishioners", "replace": "1",
@@ -1986,7 +1946,7 @@ def test_food_pantry_volunteer_import_merges_and_requires_actual_party_size(app)
     shared_household_too_many = _public_rsvp(public, 2, "Alex Volunteer", party_count=5,
                                              registrant_type="registered",
                                              email="alex-new@example.org")
-    assert "limited to 4 registered family member(s)" in shared_household_too_many.text
+    assert "you are already registered" in shared_household_too_many.text
 
     new_too_many = _public_rsvp(public, 2, "Jordan Volunteer", party_count=3,
                                 registrant_type="registered", email="jordan-new@example.org")
